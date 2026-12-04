@@ -1,0 +1,94 @@
+{
+  "os101": {
+    "active": true,
+    "projects": {
+      "p0": {
+        "active": false
+      },
+      "p1": {
+        "active": true,
+        "cores": 1,
+        "test_cutoff": "2026:09:08:23:59:59",
+        "code_cutoff": "2026:09:15:23:59:59",
+        "phase1_tests": [
+          "t0",
+          "t1",
+          "alice"
+        ],
+        "phase1_weight": 30,
+        "phase2_tests": [
+          "t2",
+          "t3",
+          "t4",
+          "008",
+          "alice"
+        ],
+        "phase2_weight": 70,
+        "extensions": {
+          "phase1": {},
+          "phase2": {
+            "alice": 2
+          }
+        },
+        "test_extensions": [
+          "t"
+        ],
+        "iterations": {
+          "min": 1,
+          "max": 2
+        }
+      },
+      "p2": {
+        "active": true,
+        "milestones": [
+          {
+            "name": "checkpoint",
+            "deadline": "2026:10:01:23:59:59",
+            "tests": [
+              "t0"
+            ],
+            "weight": 20
+          },
+          {
+            "name": "final",
+            "deadline": "2026:10:15:23:59:59",
+            "tests": [
+              "t1",
+              "t2"
+            ],
+            "weight": 80,
+            "extensions": {
+              "bob": 1
+            }
+          }
+        ]
+      }
+    }
+  },
+  "web201": {
+    "active": true,
+    "projects": {
+      "p0": {
+        "active": true,
+        "milestones": [
+          {
+            "name": "final",
+            "deadline": "2026:09:30:23:59:59",
+            "tests": [
+              "t0"
+            ],
+            "weight": 100
+          }
+        ]
+      }
+    }
+  },
+  "old999": {
+    "active": false,
+    "projects": {
+      "p1": {
+        "active": true
+      }
+    }
+  }
+}

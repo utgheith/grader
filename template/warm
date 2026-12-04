@@ -1,0 +1,63 @@
+#!/usr/bin/env -S python3 -P
+# grader/warm: makes, ahead of time, the directories whose names come from
+# the students' repositories, so a first ls in them is quick. In the mount:
+#
+#   MOUNT/grader/warm               refreshes .clock/git and .clock/dropbox,
+#                                   then lists every milestone's tests/,
+#                                   prepared/ and runs/
+#   MOUNT/grader/warm --no-refresh  just lists
+#
+# A stat never makes anything (see DESIGN.md, "Reading"), but listing a
+# directory runs its list, and these lists fetch repositories: who
+# submitted, what commit is graded, which students' tests there are.
+# Nothing is prepared and no test runs. When nothing changed, it runs
+# little: makerfs makes again only what's out of date. For cron:
+#
+#   */10 * * * * MOUNT/grader/warm > ~/warm.log 2>&1
+import os
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+here = Path(__file__).parent
+mount = here.parent
+if not (mount / ".clock").is_dir():
+    sys.exit(f"warm: run it in the mount (MOUNT/grader/warm): {mount} isn't one")
+refresh = "--no-refresh" not in sys.argv[1:]
+if set(sys.argv[1:]) - {"--no-refresh"}:
+    sys.exit("usage: warm [--no-refresh]")
+
+
+def names(d: Path) -> list[str]:
+    """what's in `d`, but its maker and its template"""
+    return sorted(n for n in os.listdir(d) if n[:1] not in "(<")
+
+
+start = time.monotonic()
+if refresh:
+    for clock in ("git", "dropbox"):
+        (mount / ".clock" / clock).touch()
+milestones = [here / "courses" / c / "projects" / p / "milestones" / m
+              for c in names(here / "courses")
+              for p in names(here / "courses" / c / "projects")
+              for m in names(here / "courses" / c / "projects" / p / "milestones")]
+
+
+def warm(m: Path) -> str:
+    try:
+        for d in ("tests", "prepared", "runs"):
+            os.listdir(m / d)
+        return ""
+    except OSError as e:
+        return f"{m.relative_to(here)}: {e.strerror}"
+
+
+# (a few at once: each fetches repositories)
+with ThreadPoolExecutor(max_workers=4) as pool:
+    failed = [f for f in pool.map(warm, milestones) if f]
+for f in failed:
+    print(f"warm: {f}", file=sys.stderr)
+print(f"warm: {len(milestones) - len(failed)} of {len(milestones)} milestones listed"
+      f" ({time.monotonic() - start:.1f}s)")
+sys.exit(1 if failed else 0)

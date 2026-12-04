@@ -1,5 +1,10 @@
 .vscode/
-local.toml
-makerfs/
-tools/
+/local.toml
+/makerfs/
+/tools/
+/config.json
+/dropbox
+/workspace
 
+/setup-out/
+__pycache__/

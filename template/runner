@@ -1,0 +1,73 @@
+#!/usr/bin/env -S python3 -P
+# grader/runner CONFIG [-min M] [-max N] [-time SECS]: runs the tests of a milestone of each course, its first
+# with a run to make (see courses/<course>/runner.py), and reports each
+# one's, under its name. In the mount. The work is runner.py's.
+#
+# CONFIG, the grader's config.json, is required: first, the tree's
+# settings are made what it says (its server and dropbox: see runner.py's
+# configure).
+#
+#   ./runner -max 3      a run more of each test, up to 3 (by default, up to
+#                        its project's "iterations" max, or 1)
+#   ./runner -min 2      a live is last once it has 2 runs of each test (by
+#                        default, its project's "iterations" min, or never)
+#   ./runner -time 600   rounds, one after another, for 10 minutes (a round
+#                        begun is finished), or till there's nothing to run
+import sys
+import time
+from pathlib import Path
+from types import ModuleType
+
+usage = "usage: runner CONFIG [-min M] [-max N] [-time SECS]"
+args = sys.argv[1:]
+if not args or args[0].startswith("-"):
+    sys.exit(f"runner: CONFIG, the grader's config.json, is required\n{usage}")
+config, args = Path(args[0]), args[1:]
+# (by default, each project's "iterations": see courses/<course>/runner.py)
+given: dict[str, int] = {}
+while args[:1] in (["-min"], ["-max"], ["-time"]) and len(args) >= 2 and args[1].isdigit() and args[0] not in given:
+    given[args[0]] = int(args[1])
+    args = args[2:]
+if args:
+    # (what's wrong, then how it's used)
+    flags = {"-min": "a whole number of runs", "-max": "a whole number of runs", "-time": "a whole number of seconds"}
+    a = args[0]
+    if a in flags and a in given:
+        why = f"{a} given twice"
+    elif a in flags:
+        why = f"{a} needs {flags[a]}" + (f", not {args[1]!r}" if len(args) > 1 else "")
+    elif a.startswith("--") and a[1:] in flags:
+        why = f"{a} isn't one of its flags ({a[1:]}, with one dash?)"
+    else:
+        why = f"{a!r} isn't one of its flags"
+    sys.exit(f"runner: {why}\n{usage}")
+least, most = given.get("-min"), given.get("-max")
+# (rounds till then: see runner.py)
+until = time.monotonic() + given["-time"] if "-time" in given else None
+
+here = Path(__file__).parent
+# (no __pycache__ in the mount; and not imported, as Python would search, and
+# so list, this directory for every module)
+runner = ModuleType("runner")
+runner.__file__ = str(here / "runner.py")
+exec(compile((here / "runner.py").read_text(), runner.__file__, "exec"), runner.__dict__)
+
+if wrong := runner.configure(here, config):
+    sys.exit("".join(f"runner: {w}\n" for w in wrong).rstrip("\n"))
+
+start = time.monotonic()
+failed = []
+for name, results in runner.run(here, least, most, until=until):
+    print(f"== {name}")
+    for line in runner.report(results):
+        print(line)
+    sys.stdout.flush()
+    errors = runner.errors(results)
+    for e in errors:
+        print(f"runner: {name}: {e}", file=sys.stderr)
+    if errors:
+        failed.append(name)
+print(f"({time.monotonic() - start:.1f}s)")
+if failed:
+    print(f"runner: failed in {', '.join(failed)}", file=sys.stderr)
+    sys.exit(1)

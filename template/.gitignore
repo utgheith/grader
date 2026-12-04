@@ -1,0 +1,8 @@
+# the settings runner CONFIG writes (from the grader's config.json): they
+# name its server
+/registry
+/dropbox
+# and its docker files (a project's docker_file), copied in
+/docker/
+# the cgroup the grader's containers go in, this machine's (see DESIGN.md)
+/cgroup_parent
