@@ -4,6 +4,9 @@
 # --help): ./run --timeout 60, say.
 set -euo pipefail
 cd "$(dirname "$0")"
+# (its settings: what to run, and in which image; without them, mpod would
+# take a script given here for a Dockerfile)
+[ -f local.toml ] || { echo "run: no local.toml: ./setup makes it, once all before it is done" >&2; exit 2; }
 # (Homebrew's tools, podman and cargo among them, as setup installed them)
 eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
 # (and ~/.local/bin's fusermount3, the system's: Homebrew's can't mount)
