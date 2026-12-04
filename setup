@@ -179,7 +179,10 @@ note "✓ podman: $(podman info --format '{{.Store.GraphRoot}}, {{.Store.ImageSt
 # (fusermount3: the system's, setuid root, before Homebrew's libfuse's,
 # which podman's fuse-overlayfs brings, and which can't mount as you: in
 # ~/.local/bin, ahead of Homebrew's here and in ./run)
+mkdir -p "$HOME/.local/bin"
 ln -sfn /usr/bin/fusermount3 "$HOME/.local/bin/fusermount3"
+# (the PATH looked through again: ~/.local/bin may be new)
+hash -r
 f=$(command -v fusermount3)
 [ "$(stat -L -c '%u %A' "$f")" = "0 -rwsr-xr-x" ] || stop "the fusermount3 first on the PATH, $f, isn't setuid root: it can't mount as you"
 note "✓ fusermount3: the system's, setuid root ($f)"
