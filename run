@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# run [MPOD OPTION]...: the grader, under mpod, as local.toml says (made by
+# ./setup, and made again by it). Its options are mpod's (makerfs/tools/mpod
+# --help): ./run --timeout 60, say.
+set -euo pipefail
+cd "$(dirname "$0")"
+# (Homebrew's tools, podman and cargo among them, as setup installed them)
+eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+# (and ~/.local/bin's fusermount3, the system's: Homebrew's can't mount)
+export PATH="/home/linuxbrew/.linuxbrew/opt/rustup/bin:$HOME/.local/bin:$PATH"
+exec makerfs/tools/mpod "$@"
