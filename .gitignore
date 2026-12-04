@@ -1,7 +1,5 @@
 .vscode/
 /local.toml
-/makerfs/
-/tools/
 /config.json
 /dropbox
 /workspace

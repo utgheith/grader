@@ -201,6 +201,13 @@ done
 
 step "2. submodules"
 task submodules "checking out makerfs/ and tools/" git submodule update --init
+# (update does nothing, and says nothing, for a submodule whose commit
+# this repository doesn't have: only .gitmodules naming it)
+for s in makerfs tools; do
+  [ "$(git ls-files -s -- "$s" | cut -d' ' -f1)" = 160000 ] ||
+    stop "this repository has no commit for its submodule $s/ (.gitmodules names it, but it was never added: git add $s, with $s/ checked out, and commit)"
+  [ -e "$s/.git" ] || stop "$s/ isn't checked out (git submodule update --init $s: see setup-out/submodules.out)"
+done
 git submodule status | while read -r line; do note "✓ $line"; done
 
 step "3. config.json, the dropbox, the git server"
