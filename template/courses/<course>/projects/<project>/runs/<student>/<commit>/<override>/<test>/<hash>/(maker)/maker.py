@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 
 import makerfs
-from makerfs import MountPath, fail
+from makerfs import MountPath, entry, fail
 
 
 async def git(req: makerfs.Request, g: MountPath, *args: str) -> bytes:
@@ -43,18 +43,19 @@ async def checkout(req: makerfs.Request, g: MountPath, rev: str, into: Path) -> 
 async def repository(req: makerfs.Request, project: MountPath, test: str) -> MountPath:
     """where test `test`'s files are, in `project`: its student's
     repository, if it's named by an alias, else the override repository"""
-    aliases: dict[str, int] = await req.read_json(project / "aliases.json", outside=True)
+    aliases = await req.read_json(project / "aliases.json", dict[str, int], outside=True)
     for csid, alias in aliases.items():
         if test == f"{alias:03d}":
             return project / "submissions" / csid / "git"
     return project / "override.git"
 
 
-class Files(makerfs.Maker):
-    def __init__(self, req: makerfs.Request, course: MountPath, project: MountPath, test: MountPath,
-                 hash: MountPath | None = None, **_: MountPath | None) -> None:
-        super().__init__(req)
-        self.course, self.project, self.test, self.hash = course, project, test, hash
+class Files(makerfs.Directory):
+    course: MountPath
+    project: MountPath
+    test: MountPath
+    # (not given when names() is asked, of <test>/: there are none)
+    hash: MountPath | None = None
 
     def label(self) -> str:
         hash_ = self.hash.name if self.hash else ""
@@ -65,13 +66,9 @@ class Files(makerfs.Maker):
         # (raised when what it makes changes: see makerfs.Maker.version)
         return 1
 
-    async def list(self) -> makerfs.Names:
-        return ["files/"]
-
-    async def produce(self, name: str) -> None:
-        if name != "files":
-            return
-        # (produce is asked of an instance: its hash is set)
+    @entry
+    async def files(self) -> Path:
+        # (an entry is asked of an instance: its hash is set)
         assert self.hash is not None
         test, hash_ = self.test.name, self.hash.name
         exts = (await self.req.read_text(self.project / "test_extensions")).split()
@@ -79,7 +76,7 @@ class Files(makerfs.Maker):
         if len(ids) != len(exts):
             fail(f"{hash_}: {len(ids)} ids, for {len(exts)} test extensions")
         g = await repository(self.req, self.project, test)
-        out = self.req.out("files")
+        out = self.at("files")
         out.mkdir()
         for ext, id_ in zip(exts, ids):
             oid, executable = id_.removesuffix("x"), id_.endswith("x")
@@ -90,3 +87,4 @@ class Files(makerfs.Maker):
             else:
                 dest.write_bytes(await git(self.req, g, "cat-file", "blob", oid))
                 dest.chmod(0o755 if executable else 0o644)
+        return out

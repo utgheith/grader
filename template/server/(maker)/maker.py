@@ -18,7 +18,7 @@
 import re
 
 import makerfs
-from makerfs import fail
+from makerfs import entry, fail
 
 # what gitolite takes as a repo's name
 REPO_NAME = re.compile(r"^@?[0-9a-zA-Z][-0-9a-zA-Z._@/+]*$")
@@ -70,7 +70,7 @@ def sorted_lines(lines: list[str]) -> str:
     return "".join(f"{line}\n" for line in sorted(lines, key=lambda s: s.encode()))
 
 
-class Server(makerfs.Maker):
+class Server(makerfs.Directory):
     def label(self) -> str:
         return "server"
 
@@ -79,31 +79,28 @@ class Server(makerfs.Maker):
         # (raised when what it makes changes: see makerfs.Maker.version)
         return 1
 
-    async def list(self) -> makerfs.Names:
-        return ["info", "history"]
+    @entry
+    async def info(self) -> str:
+        await self.req.clock("git")
+        out, why = await ask(self.req, "info")
+        if out is None:
+            fail(f"the server's info failed: {why}")
+        # (a line's last field, if it's a repo's name; info also lists wild
+        # repos' patterns, e.g. cs[0-9].*, which aren't)
+        names = []
+        for f in fields(out):
+            if f[0] != "hello" and REPO_NAME.match(f[-1]) and f[-1] not in names:
+                names.append(f[-1])
+        # (a server that answers lists courses_config at least)
+        if not names:
+            fail("the server's info lists no repositories")
+        return sorted_lines(names)
 
-    async def produce(self, name: str) -> None:
-        match name:
-            case "info":
-                await self.req.clock("git")
-                out, why = await ask(self.req, "info")
-                if out is None:
-                    fail(f"the server's info failed: {why}")
-                # (a line's last field, if it's a repo's name; info also
-                # lists wild repos' patterns, e.g. cs[0-9].*, which aren't)
-                names = []
-                for f in fields(out):
-                    if f[0] != "hello" and REPO_NAME.match(f[-1]) and f[-1] not in names:
-                        names.append(f[-1])
-                # (a server that answers lists courses_config at least)
-                if not names:
-                    fail("the server's info lists no repositories")
-                self.req.out("info").write_text(sorted_lines(names))
-            case "history":
-                await self.req.clock("git")
-                out, why = await ask(self.req, "history")
-                if out is None:
-                    self.req.say(f"the server's history failed ({why}): asking every repository")
-                    self.req.out("history").write_text("")
-                    return
-                self.req.out("history").write_text(sorted_lines([f"{f[0]} {f[1]}" for f in fields(out) if len(f) == 2]))
+    @entry
+    async def history(self) -> str:
+        await self.req.clock("git")
+        out, why = await ask(self.req, "history")
+        if out is None:
+            self.req.say(f"the server's history failed ({why}): asking every repository")
+            return ""
+        return sorted_lines([f"{f[0]} {f[1]}" for f in fields(out) if len(f) == 2])

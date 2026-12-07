@@ -16,19 +16,22 @@
 #            pointed at stay where they are. Run N of a test is
 #            latest/TEST/N/, made with mkdir -p by its real path, as a link
 #            may point at what isn't made yet (see runner).
+from pathlib import Path
+
 import makerfs
-from makerfs import MountPath
+from makerfs import MountPath, entry, fail
 
 
 async def commits(req: makerfs.Request, path: MountPath) -> dict[str, str]:
     return dict(line.split() for line in (await req.read_text(path)).splitlines())
 
 
-class Runs(makerfs.Maker):
-    def __init__(self, req: makerfs.Request, course: MountPath, project: MountPath, milestone: MountPath,
-                 student: MountPath | None = None, **_: MountPath | None) -> None:
-        super().__init__(req)
-        self.course, self.project, self.milestone, self.student = course, project, milestone, student
+class Runs(makerfs.Directory):
+    course: MountPath
+    project: MountPath
+    milestone: MountPath
+    # (not given when names() is asked, of runs/)
+    student: MountPath | None = None
 
     def label(self) -> str:
         student = self.student.name if self.student else "*"
@@ -42,20 +45,19 @@ class Runs(makerfs.Maker):
     async def names(self) -> makerfs.Names:
         return sorted(await commits(self.req, self.milestone / "prepared/commits"))
 
-    async def list(self) -> makerfs.Names:
-        return ["latest/"]
-
-    async def produce(self, name: str) -> None:
-        if name != "latest":
-            return
-        # (produce is asked of an instance: its student is set)
+    @entry
+    async def latest(self) -> Path:
+        # (an entry is asked of an instance: its student is set, and, as
+        # names() says, in prepared/commits)
         assert self.student is not None
         student = self.student.name
         commit = (await commits(self.req, self.milestone / "prepared/commits")).get(student)
-        if commit:
-            override = (await self.req.read_text(self.project / "override.head")).strip() or "none"
-            out = self.req.out("latest")
-            out.mkdir()
-            for line in (await self.req.read_text(self.milestone / "test_ids")).splitlines():
-                test, hash_ = line.split()
-                (out / test).symlink_to(f"../../../../../runs/{student}/{commit}/{override}/{test}/{hash_}")
+        if not commit:
+            fail(f"{student} isn't in prepared/commits")
+        override = (await self.req.read_text(self.project / "override.head")).strip() or "none"
+        out = self.at("latest")
+        out.mkdir()
+        for line in (await self.req.read_text(self.milestone / "test_ids")).splitlines():
+            test, hash_ = line.split()
+            (out / test).symlink_to(f"../../../../../runs/{student}/{commit}/{override}/{test}/{hash_}")
+        return out

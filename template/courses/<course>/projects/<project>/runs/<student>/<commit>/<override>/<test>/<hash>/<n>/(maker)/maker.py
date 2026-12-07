@@ -46,7 +46,7 @@ import time
 from pathlib import Path
 
 import makerfs
-from makerfs import MountPath
+from makerfs import MountPath, entry
 
 from . import cpus
 
@@ -111,7 +111,7 @@ async def description(req: makerfs.Request, project: MountPath, csid: str, commi
     """run os101::p1::phase1&phase2::alice::007(bob)#0 (see above): a
     milestone not found is ?"""
     try:
-        aliases: dict[str, int] = await req.read_json(project / "aliases.json", outside=True)
+        aliases = await req.read_json(project / "aliases.json", dict[str, int], outside=True)
     except (OSError, ValueError, makerfs.Failed):
         aliases = {}
     whose = next((c for c, alias in aliases.items() if test == f"{alias:03d}"), None)
@@ -143,15 +143,17 @@ async def description(req: makerfs.Request, project: MountPath, csid: str, commi
     return f"run {project.parent.parent.name}::{project.name}::{named}::{csid}::{test}{owner}#{n}"
 
 
-class Run(makerfs.Maker):
-    def __init__(self, req: makerfs.Request, course: MountPath, project: MountPath, student: MountPath,
-                 commit: MountPath, override: MountPath, test: MountPath, hash: MountPath,
-                 n: MountPath | None = None, **_: MountPath | None) -> None:
-        super().__init__(req)
-        self.course, self.project, self.student, self.commit = course, project, student, commit
-        # (where the code is, and the test's files)
-        self.override, self.hash = override, hash
-        self.test, self.n = test, n
+class Run(makerfs.Directory):
+    course: MountPath
+    project: MountPath
+    student: MountPath
+    commit: MountPath
+    # (where the code is, and the test's files)
+    override: MountPath
+    hash: MountPath
+    test: MountPath
+    # (not given when names() is asked, of <hash>/: there are none)
+    n: MountPath | None = None
 
     def label(self) -> str:
         n = self.n.name if self.n else ""
@@ -165,17 +167,15 @@ class Run(makerfs.Maker):
         # say, run again)
         return 2
 
-    async def list(self) -> makerfs.Names:
-        return ["result/", "outcome"]
+    @entry
+    async def result(self) -> Path:
+        return await self.run_test()
 
-    async def produce(self, name: str) -> None:
-        match name:
-            case "result":
-                await self.run_test()
-            case "outcome":
-                self.req.out("outcome").write_bytes(await self.req.read_bytes("result/outcome"))
+    @entry
+    async def outcome(self) -> bytes:
+        return await self.req.read_bytes("result/outcome")
 
-    async def run_test(self) -> None:
+    async def run_test(self) -> Path:
         req = self.req
         student, commit, test = self.student.name, self.commit.name, self.test.name
         # (the grader's directory: above courses/, which the course is in)
@@ -233,7 +233,7 @@ class Run(makerfs.Maker):
             req.happy()
         else:
             req.sad(f"{test}: {status}")
-        out = req.out("result")
+        out = self.at("result")
         out.mkdir()
         for data, ext in ((None if status == "pass" else made.stdout, "stdout"), (made.stderr, "stderr")):
             if data:
@@ -244,3 +244,4 @@ class Run(makerfs.Maker):
                 shutil.copyfile(f, out / f.name)
         (out / "outcome").write_text(f"{status} {took:.2f}\n")
         req.say(f"{test}: {status} ({took:.2f}s)")
+        return out

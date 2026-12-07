@@ -12,7 +12,7 @@
 from datetime import datetime, timedelta
 
 import makerfs
-from makerfs import MountPath, fail
+from makerfs import Json, MountPath, checked, fail
 
 
 class Deadlines(makerfs.Maker):
@@ -31,16 +31,17 @@ class Deadlines(makerfs.Maker):
     async def list(self) -> makerfs.Names:
         if self.milestone.name == "live":
             return []
-        return sorted(await self.req.read_json(self.course / "enrollment.json"))
+        return sorted(await self.req.read_json(self.course / "enrollment.json", dict[str, str]))
 
     async def produce(self, csid: str) -> None:
-        milestone = await self.req.read_json(self.milestone / "milestone.json")
+        milestone = await self.req.read_json(self.milestone / "milestone.json", dict[str, Json])
         d = milestone["deadline"]
         try:
-            at = datetime.strptime(d, "%Y:%m:%d:%H:%M:%S")
-        except (TypeError, ValueError):
+            at = datetime.strptime(checked(d, str), "%Y:%m:%d:%H:%M:%S")
+        except (makerfs.Failed, ValueError):
             fail(f"a deadline isn't yyyy:MM:dd:HH:mm:ss: {d}")
-        days = (milestone.get("extensions") or {}).get(csid, 0)
+        extensions = checked(milestone.get("extensions") or {}, dict[str, Json], "its extensions")
+        days = checked(extensions.get(csid, 0), float, f"{csid}'s extension")
         # (days on the calendar: the same time of day, across a change of
         # daylight saving time too)
         self.req.out(csid).write_text(f"{int((at + timedelta(days=days)).timestamp())}\n")

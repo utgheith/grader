@@ -43,7 +43,7 @@ import shutil
 from pathlib import Path
 
 import makerfs
-from makerfs import fail
+from makerfs import entry, fail
 
 # (git never prompts, and gives up on a server that doesn't answer)
 GIT_ENV = {"GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=20", "GIT_TERMINAL_PROMPT": "0"}
@@ -86,7 +86,7 @@ async def dropbox(req: makerfs.Request) -> str:
     return str(Path.home() / box)
 
 
-class Grader(makerfs.Maker):
+class Grader(makerfs.Directory):
     def label(self) -> str:
         return "grader"
 
@@ -95,39 +95,41 @@ class Grader(makerfs.Maker):
         # (raised when what it makes changes: see makerfs.Maker.version)
         return 2
 
-    async def list(self) -> makerfs.Names:
-        return ["base", "dropbox_path", "registry.head", "courses.json", "toolchain"]
+    @entry
+    async def base(self) -> str:
+        return (await registry(self.req)).rsplit("/", 1)[0] + "\n"
 
-    async def produce(self, name: str) -> None:
-        out = self.req.out(name)
-        match name:
-            case "base":
-                out.write_text((await registry(self.req)).rsplit("/", 1)[0] + "\n")
-            case "dropbox_path":
-                out.write_text(await dropbox(self.req) + "\n")
-            case "toolchain":
-                await self.req.clock("toolchain")
-                lines = [f"{await tool(self.req, t)}\n" for t in TOOLS]
-                if fingerprint := os.environ.get("MAKERFS_TOOLCHAIN"):
-                    lines.append(f"fingerprint: {fingerprint}\n")
-                out.write_text("".join(lines))
-            case "registry.head":
-                repo = (await registry(self.req)).rsplit("/", 1)[1]
-                f = f"server/repos/{repo}/head"
-                if not await self.req.exists(f):
-                    fail(f"the server has no {repo}")
-                head = await self.req.read_text(f)
-                if not head.strip():
-                    fail(f"{repo} has no master")
-                out.write_text(head)
-            case "courses.json":
-                # exactly the probed commit: a push since doesn't change
-                # what this reads
-                h = (await self.req.read_text("registry.head")).strip()
-                work = self.req.scratch() / "work"
-                async with self.req.turn(makerfs.limit("ssh", 8)):
-                    await self.req.run(["git", "clone", "-q", "--bare", "--single-branch", "--branch", "master",
-                                       await registry(self.req), work], cwd=self.req.scratch(), env=GIT_ENV,
-                                       say=True)
-                shown = await self.req.run(["git", "--git-dir=.", "show", f"{h}:courses.json"], cwd=work)
-                out.write_bytes(shown.stdout)
+    @entry
+    async def dropbox_path(self) -> str:
+        return await dropbox(self.req) + "\n"
+
+    @entry("registry.head")
+    async def registry_head(self) -> str:
+        repo = (await registry(self.req)).rsplit("/", 1)[1]
+        f = f"server/repos/{repo}/head"
+        if not await self.req.exists(f):
+            fail(f"the server has no {repo}")
+        head = await self.req.read_text(f)
+        if not head.strip():
+            fail(f"{repo} has no master")
+        return head
+
+    @entry("courses.json")
+    async def courses_json(self) -> bytes:
+        # exactly the probed commit: a push since doesn't change what this
+        # reads
+        h = (await self.req.read_text("registry.head")).strip()
+        work = self.req.scratch() / "work"
+        async with self.req.turn(makerfs.limit("ssh", 8)):
+            await self.req.run(["git", "clone", "-q", "--bare", "--single-branch", "--branch", "master",
+                               await registry(self.req), work], cwd=self.req.scratch(), env=GIT_ENV, say=True)
+        shown = await self.req.run(["git", "--git-dir=.", "show", f"{h}:courses.json"], cwd=work)
+        return shown.stdout
+
+    @entry
+    async def toolchain(self) -> str:
+        await self.req.clock("toolchain")
+        lines = [f"{await tool(self.req, t)}\n" for t in TOOLS]
+        if fingerprint := os.environ.get("MAKERFS_TOOLCHAIN"):
+            lines.append(f"fingerprint: {fingerprint}\n")
+        return "".join(lines)

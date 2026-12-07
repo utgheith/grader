@@ -19,7 +19,9 @@
 #   4. workspace  workspace/, a ZFS file system of its own
 #                 (POOL/MACHINE/USER/grader: tools/mzfs, with sudo), with its
 #                 tree: workspace/tree -> ../template, the grader's
-#   5. makerfs    built, and checked: its unit and end-to-end tests, lint,
+#   5. makerfs    the makers' Python: a CPython of uv's, .python/, and a
+#                 venv on it, .venv/ (see below);
+#                 makerfs built, and checked: its unit and end-to-end tests, lint,
 #                 its proofs and its models (make test e2e lint verify
 #                 model); and the grader's tests (test/run.sh) and types
 #                 (tools/typecheck.sh); --quick: built only. The proofs with the Verus,
@@ -30,7 +32,8 @@
 #                 (it builds GCC and QEMU); then only what changed
 #   7. local.toml mpod's settings: the image, the dropbox and config.json
 #                 shared, and the runner, template/runner CONFIG -time 900
-#                 (rounds for up to 15 minutes)
+#                 (rounds for up to 15 minutes); makerfs's: the makers'
+#                 Python, .venv/'s
 #   8. ./run      what runs it: makerfs/tools/mpod, as local.toml says
 #
 # --pool POOL   the ZFS pool for the workspace (default: the one pool that
@@ -156,7 +159,7 @@ fi
 brew_env
 # (all the rest: Homebrew's, the same on every machine. What's there is
 # left as it is: brew upgrade's for when you choose)
-for p in git python unzip rustup mypy scala-cli quint podman; do
+for p in git python unzip rustup mypy scala-cli quint podman uv; do
   if v=$(brew list --versions "$p" 2> /dev/null) && [ -n "$v" ]; then
     note "✓ $v: there"
   else
@@ -264,6 +267,30 @@ fi
 note "✓ its tree: workspace/tree -> $(readlink "$ws/tree")"
 
 step "5. makerfs"
+# The makers' Python: the grader's own, as makerfs is, not the image's.
+# The image is the students' toolchain (tools/), fixed for a semester, its
+# python3 the one their tests run; the makers' may move with the grader. A
+# CPython of uv's (standalone: it runs in the image too) in .python/, and
+# a venv on it, .venv/, for what the makers import: both in this checkout,
+# which mpod mounts in the container where it is, so the makers run on the
+# same Python there as here, in the tests (local.toml's [makerfs] python).
+makers_python=3.15
+venv=$top/.venv
+export UV_PYTHON_INSTALL_DIR=$top/.python
+have=$("$venv/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2> /dev/null || true)
+if [ "$have" = "$makers_python" ]; then
+  note "✓ the makers' Python: $("$venv/bin/python" --version), .venv/"
+else
+  task makers-python "the makers' Python $makers_python (uv): .python/, and a venv on it, .venv/" \
+    uv venv --clear --managed-python --python "$makers_python" "$venv"
+fi
+# (its interpreter in this checkout, not elsewhere: the container sees only
+# what's mounted)
+base=$(readlink -f "$venv/bin/python")
+case $base in
+  "$top/.python/"*) ;;
+  *) stop "the makers' venv, .venv/, is on $base, not a Python in .python/: rm -rf .venv, and setup again" ;;
+esac
 if [ -z "$quick" ]; then
   # (Verus, and the Z3 and Rust it's run with: the releases makerfs's
   # verify workflow pins, so its proofs are checked here as there. Neither's
@@ -331,9 +358,9 @@ mark="# made by ./setup, and made again each time it runs: take this line out to
 if [ -e local.toml ] && [ "$(head -1 local.toml)" != "$mark" ]; then
   note "✓ yours (its first line isn't setup's): left as it is"
 else
-  python3 -I - "$mark" "$image" "$dropbox" "$top/config.json" > local.toml << 'EOF'
+  python3 -I - "$mark" "$image" "$dropbox" "$top/config.json" "$venv/bin/python" > local.toml << 'EOF'
 import json, sys
-mark, image, dropbox, config = sys.argv[1:]
+mark, image, dropbox, config, python = sys.argv[1:]
 s = json.dumps  # (a TOML basic string, as JSON writes one)
 print(f"""{mark}
 #
@@ -349,9 +376,14 @@ args = [{s(config)}, "-time", "900"]
 workspace = "workspace"
 # (the dropbox, config.json's dropbox_path: the students' keys; and
 # config.json, for the runner, in the container)
-share = [{s(dropbox)}, {s(config)}]""")
+share = [{s(dropbox)}, {s(config)}]
+
+[makerfs]
+# (the makers' Python, made by setup: .venv/, a venv on .python/'s; in
+# this checkout, which the container sees where it is)
+python = {s(python)}""")
 EOF
-  note "✓ made: $image, template/runner config.json -time 900, the dropbox and config.json shared"
+  note "✓ made: $image, template/runner config.json -time 900, the dropbox and config.json shared, the makers' Python .venv/"
 fi
 
 step "8. ./run"

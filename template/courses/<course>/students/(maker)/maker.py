@@ -20,9 +20,9 @@ class Students(makerfs.Maker):
         return 1
 
     async def list(self) -> makerfs.Names:
-        return sorted(await self.req.read_json(self.course / "enrollment.json"))
+        return sorted(await self.req.read_json(self.course / "enrollment.json", dict[str, str]))
 
     async def produce(self, csid: str) -> None:
-        enrollment = await self.req.read_json(self.course / "enrollment.json")
+        enrollment = await self.req.read_json(self.course / "enrollment.json", dict[str, str])
         if csid in enrollment:
             self.req.out(csid).write_text(enrollment[csid] + "\n")

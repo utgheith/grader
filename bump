@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# bump: moves makerfs/ to the newest makerfs, its branch's head (.gitmodules
+# names the branch: main), and checks the grader with it. If all's well,
+# the new commit is staged, for you to commit (with whatever needed it:
+# makers that use what's new); nothing is committed here.
+#
+#   1. update   git submodule update --remote makerfs: fetched from its
+#               remote (GitHub: only what's pushed), checked out
+#   2. build    makerfs's debug build (what test/run.sh runs)
+#   3. test     the grader's tests (test/run.sh), on it
+#   4. types    the grader's makers and runners (makerfs/tools/typecheck.sh)
+#   5. stage    git add makerfs, and the commits it moves over
+#
+# setup doesn't do this, on purpose: it checks out the commit this
+# repository pins, so every machine set up from a commit of the grader
+# runs the makerfs it was tested with. Moving on is this, then a commit.
+#
+# If a check fails, makerfs/ is left at the new commit, to see why, and
+# nothing's staged; `git submodule update makerfs` puts it back where the
+# grader pins it.
+#
+# Each step's output goes to bump-out/NAME.out; here, a line each, and
+# the end of a failing step's.
+set -euo pipefail
+cd "$(dirname "$0")"
+top=$PWD
+
+case ${1:-} in
+  "") ;;
+  -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+  *) echo "usage: bump" >&2; exit 2 ;;
+esac
+
+logs=$top/bump-out
+mkdir -p "$logs"
+rm -f "${logs:?}"/*.out
+
+# (a step: its output to bump-out/NAME.out; a failure ends bump, with the
+# end of it)
+run() { # NAME HEADLINE COMMAND...
+  local name=$1 what=$2
+  shift 2
+  printf '%s ... ' "$what"
+  if "$@" > "$logs/$name.out" 2>&1 < /dev/null; then
+    echo ok
+  else
+    echo failed
+    tail -n 20 "$logs/$name.out" | sed 's/^/  /'
+    printf '\nbump: %s failed (all of it: bump-out/%s.out). makerfs/ is at the new commit; git submodule update makerfs puts it back.\n' "$what" "$name" >&2
+    exit 1
+  fi
+}
+
+[ -e makerfs/.git ] || { echo "bump: makerfs/ isn't checked out (./setup, or git submodule update --init makerfs)" >&2; exit 1; }
+# (update would carry them along, or stop on them)
+[ -z "$(git -C makerfs status --porcelain)" ] || {
+  echo "bump: makerfs/ has changes of its own (git -C makerfs status): commit and push them in makerfs, or drop them" >&2
+  exit 1
+}
+
+old=$(git -C makerfs rev-parse HEAD)
+run update "1. update makerfs/ to its branch's head" git submodule update --remote makerfs
+new=$(git -C makerfs rev-parse HEAD)
+if [ "$old" = "$new" ]; then
+  echo "makerfs/ is already at its branch's head (${new:0:10}): nothing to do"
+  exit 0
+fi
+echo "  ${old:0:10} -> ${new:0:10}:"
+git -C makerfs log --oneline "$old..$new" | sed 's/^/    /'
+
+run build "2. build makerfs (debug)" make -C makerfs build PROFILE=debug
+run test "3. the grader's tests (test/run.sh)" test/run.sh
+run types "4. the grader's types" makerfs/tools/typecheck.sh "$top/template"
+
+git add makerfs
+echo "5. staged makerfs/ at ${new:0:10}: review, then commit it (with what needs it):"
+echo "     git diff --cached --submodule=log"
+echo "     git commit"

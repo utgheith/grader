@@ -6,3 +6,7 @@
 
 /setup-out/
 __pycache__/
+/bump-out/
+# (the makers' Python: setup makes them)
+/.python/
+/.venv/

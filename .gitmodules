@@ -1,6 +1,8 @@
 [submodule "tools"]
 	path = tools
 	url = git@git.gheith.com:tools
+	branch = master
 [submodule "makerfs"]
 	path = makerfs
 	url = git@github.com:utgheith/makerfs.git
+	branch = main

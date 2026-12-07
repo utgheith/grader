@@ -125,8 +125,10 @@ to fix:
 | `tools/` | a submodule: the image the tests run in (`docker.io/library/tools:latest`) |
 | `setup` | makes a machine and this checkout ready (below) |
 | `run` | made by `setup`: makerfs's mpod, as `local.toml` says |
+| `bump` | moves `makerfs/` to its branch's head (`main`), checks the grader with it, and stages it, to commit (`setup` keeps the pinned commit) |
 | `config.json` | the grader's settings: yours to copy here. It holds secrets, so git ignores it, and it stays out of the tree: `template/runner CONFIG` writes just the server and the dropbox from it into the tree |
 | `dropbox` | where its `dropbox_path` points, if it's here: the students' ssh keys |
+| `.python/`, `.venv/` | made by `setup`: the makers' Python, and its venv |
 | `workspace/` | made by `setup`: a ZFS file system with makerfs's store, logs and mount |
 
 ## setup
@@ -136,7 +138,7 @@ each, with the details in `setup-out/NAME.out`. It can be run again: what's
 there is checked, not made again.
 
 1. **Packages:** Homebrew's (git, python, rustup, mypy, scala-cli, Quint,
-   podman), and apt's for what needs root (ZFS, fuse3, uidmap).
+   podman, uv), and apt's for what needs root (ZFS, fuse3, uidmap).
 2. **Submodules:** `makerfs/` and `tools/`, at the commits this
    repository pins.
 3. **`config.json`, the dropbox and the git server:** all three must be
@@ -146,19 +148,24 @@ there is checked, not made again.
 4. **The workspace:** a ZFS file system at `workspace/`, made with
    makerfs's `mzfs` (with sudo). Its tree is `workspace/tree ->
    ../template`.
-5. **makerfs:** built and checked (its tests, lint, proofs and models),
+5. **makerfs:** first the makers' Python: a CPython of uv's in `.python/`,
+   and a venv on it, `.venv/`. It's the grader's own, not the image's (the
+   image's `python3` is the students', fixed for the semester); both are in
+   this checkout, which the container sees at the same path. Then makerfs,
+   built and checked (its tests, lint, proofs and models),
    then the grader's own tests and types. `--quick` only builds it.
 6. **The image:** `tools/publish --no-push`. The first build takes hours;
    after that, only what changed is built again.
 7. **`local.toml`:** mpod's settings: the image, `template/runner
-   config.json -time 900`, and the dropbox and `config.json` shared.
+   config.json -time 900`, and the dropbox and `config.json` shared; and
+   makerfs's: the makers' Python, `.venv/bin/python`.
 8. **`./run`.**
 
 ## Testing
 
 ```
 make -C makerfs e2e          # makerfs's own (it builds the debug makerfs this uses)
-test/run.sh                  # the grader's: mounts a copy of template/ beside test/remotes/
+test/run.sh                  # the grader's: mounts a copy of template/ beside test/remotes/ (on .venv/'s Python, if it's made)
 MAKERFS=~/src/makerfs test/run.sh                                       # with another makerfs checkout
 makerfs/tools/typecheck.sh "$PWD/template" "$PWD/test/remotes"          # the makers' types
 ```

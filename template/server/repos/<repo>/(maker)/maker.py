@@ -14,16 +14,15 @@
 #          once for an unlisted repository (it hasn't changed since), and
 #          on every refresh of .clock/git if there's no history.
 import makerfs
-from makerfs import MountPath
+from makerfs import MountPath, entry
 
 GIT_ENV = {"GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=20 -o LogLevel=ERROR",
            "GIT_TERMINAL_PROMPT": "0"}
 
 
-class Repo(makerfs.Maker):
-    def __init__(self, req: makerfs.Request, repo: MountPath | None = None, **_: MountPath | None) -> None:
-        super().__init__(req)
-        self.repo = repo
+class Repo(makerfs.Directory):
+    # (not given when names() is asked, of repos/)
+    repo: MountPath | None = None
 
     def label(self) -> str:
         return f"repo {self.repo.name if self.repo else '*'}"
@@ -36,31 +35,31 @@ class Repo(makerfs.Maker):
     async def names(self) -> makerfs.Names:
         return [n for n in (await self.req.read_text("../info")).splitlines() if n and "/" not in n]
 
-    async def list(self) -> makerfs.Names:
-        return ["state", "head"]
-
-    async def produce(self, name: str) -> None:
-        # (produce is asked of an instance: its repo is set)
+    def name(self) -> str:
+        # (an entry is asked of an instance: its repo is set)
         assert self.repo is not None
-        repo = self.repo.name
-        match name:
-            case "state":
-                history = await self.req.read_text("../../history")
-                state = "unknown"
-                if history:
-                    state = next((f[1] for f in map(str.split, history.splitlines()) if len(f) > 1 and f[0] == repo),
-                                 "unlisted")
-                self.req.out("state").write_text(state + "\n")
-            case "head":
-                state = (await self.req.read_text("state")).strip()
-                if state in ("unlisted", "unknown"):
-                    if state == "unknown":
-                        await self.req.clock("git")
-                    makerfs.note(f"repo {repo} ls-remote")
-                    url = (await self.req.read_text("../../../base")).strip() + "/" + repo
-                    async with self.req.turn(makerfs.limit("ssh", 8)):
-                        r = await self.req.run(["git", "ls-remote", url, "refs/heads/master"], cwd=self.req.scratch(),
-                                              env=GIT_ENV, text=True, say=True)
-                    self.req.out("head").write_text("".join(line.split("\t")[0] + "\n" for line in r.stdout.splitlines()))
-                else:
-                    self.req.out("head").write_text(state + "\n")
+        return self.repo.name
+
+    @entry
+    async def state(self) -> str:
+        history = await self.req.read_text("../../history")
+        state = "unknown"
+        if history:
+            state = next((f[1] for f in map(str.split, history.splitlines()) if len(f) > 1 and f[0] == self.name()),
+                         "unlisted")
+        return state + "\n"
+
+    @entry
+    async def head(self) -> str:
+        repo = self.name()
+        state = (await self.req.read_text("state")).strip()
+        if state not in ("unlisted", "unknown"):
+            return state + "\n"
+        if state == "unknown":
+            await self.req.clock("git")
+        makerfs.note(f"repo {repo} ls-remote")
+        url = (await self.req.read_text("../../../base")).strip() + "/" + repo
+        async with self.req.turn(makerfs.limit("ssh", 8)):
+            r = await self.req.run(["git", "ls-remote", url, "refs/heads/master"], cwd=self.req.scratch(),
+                                   env=GIT_ENV, text=True, say=True)
+        return "".join(line.split("\t")[0] + "\n" for line in r.stdout.splitlines())

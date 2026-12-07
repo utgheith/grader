@@ -111,7 +111,7 @@ class Prepared(makerfs.Maker):
         return await git(self.req, self.project / "git", "rev-parse", f"{head}^{{tree}}")
 
     async def enrolled(self) -> list[str]:
-        return sorted(await self.req.read_json(self.course / "enrollment.json"))
+        return sorted(await self.req.read_json(self.course / "enrollment.json", dict[str, str]))
 
     async def graded(self, csid: str) -> str | None:
         """the student's commit to grade, if any"""

@@ -39,9 +39,10 @@ import json
 import os
 import uuid
 from pathlib import Path
+from typing import TypedDict
 
 import makerfs
-from makerfs import MountPath, fail
+from makerfs import MountPath, entry, fail
 
 GIT_ENV = {"GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=20", "GIT_TERMINAL_PROMPT": "0"}
 SERVER = "../../../../server/repos"
@@ -82,32 +83,32 @@ async def checkout(req: makerfs.Request, g: str, commit: str, into: Path) -> Non
     await makerfs.blocking(dated, into, listed, when)
 
 
-async def head_of(req: makerfs.Request, name: str, out: str, optional: bool = False) -> None:
+async def head_of(req: makerfs.Request, name: str, optional: bool = False) -> str:
     """repository `name`'s master's commit, from what the server has (see
-    grader/server), into `out`; if `optional`, no repository is an empty
-    head, not a failure"""
+    grader/server); if `optional`, no repository is an empty head, not a
+    failure"""
     f = f"{SERVER}/{name}/head"
     if await req.exists(f):
-        req.out(out).write_text(await req.read_text(f))
-    elif optional:
-        req.out(out).write_text("")
-    else:
-        fail(f"the server has no {name}")
+        return await req.read_text(f)
+    if optional:
+        return ""
+    fail(f"the server has no {name}")
 
 
-async def clone(req: makerfs.Request, name: str, out: str, head: str) -> None:
-    """a bare clone of repository `name` into `out`, with commit `head` (an
+async def clone(req: makerfs.Request, name: str, into: Path, head: str) -> Path:
+    """a bare clone of repository `name` into `into`, with commit `head` (an
     empty directory if there's none)"""
     if not head:
-        req.out(out).mkdir()
-        return
+        into.mkdir()
+        return into
     url = (await req.read_text(BASE)).strip() + "/" + name
     async with req.turn(makerfs.limit("ssh", 8)):
-        await git(req, "clone", "-q", "--bare", "--single-branch", "--branch", "master", url, req.out(out), say=True)
-    await git(req, f"--git-dir={req.out(out)}", "cat-file", "-e", f"{head}^{{commit}}")
+        await git(req, "clone", "-q", "--bare", "--single-branch", "--branch", "master", url, into, say=True)
+    await git(req, f"--git-dir={into}", "cat-file", "-e", f"{head}^{{commit}}")
+    return into
 
 
-async def head(req: makerfs.Request, path: str) -> str:
+async def read_head(req: makerfs.Request, path: str) -> str:
     return (await req.read_text(path)).strip()
 
 
@@ -128,11 +129,15 @@ def published_aliases(text: str) -> dict[str, int]:
     return aliases
 
 
-class Project(makerfs.Maker):
-    def __init__(self, req: makerfs.Request, course: MountPath, project: MountPath | None = None,
-                 **_: MountPath | None) -> None:
-        super().__init__(req)
-        self.course, self.project = course, project
+class CourseConfig(TypedDict):
+    """what a course's config.json has that's read here: its projects"""
+    projects: dict[str, dict[str, makerfs.Json]]
+
+
+class Project(makerfs.Directory):
+    course: MountPath
+    # (not given when names() is asked, of projects/)
+    project: MountPath | None = None
 
     def label(self) -> str:
         return f"project {self.course.name}_{self.project.name if self.project else '*'}"
@@ -143,64 +148,93 @@ class Project(makerfs.Maker):
         return 2
 
     async def names(self) -> makerfs.Names:
-        projects = (await self.req.read_json(self.course / "config.json"))["projects"]
+        projects = (await self.req.read_json(self.course / "config.json", CourseConfig))["projects"]
         return [p for p, c in projects.items() if c.get("active") not in (None, False)]
 
-    async def list(self) -> makerfs.Names:
-        return ["head", "git/", "checkout/", "override.head", "override.git/", "config.json", "aliases.json",
-                "test_extensions", "docker_file", "cores"]
-
-    async def produce(self, name: str) -> None:
-        # (produce is asked of an instance: its project is set)
+    def repo(self) -> str:
+        """its repository's name"""
+        # (an entry is asked of an instance: its project is set)
         assert self.project is not None
-        # (its repository's name)
-        repo = f"{self.course.name}_{self.project.name}"
-        match name:
-            case "head":
-                await head_of(self.req, repo, "head")
-                if not self.req.out("head").read_text().strip():
-                    fail(f"{repo} has no master")
-            case "git":
-                await clone(self.req, repo, "git", await head(self.req, "head"))
-            case "checkout":
-                # exactly the probed commit
-                h = await head(self.req, "head")
-                self.req.say(f"checking out {repo} at {h[:10]}")
-                self.req.out("checkout").mkdir()
-                await checkout(self.req, "git", h, self.req.out("checkout"))
-            case "override.head":
-                await head_of(self.req, f"{repo}__override", "override.head", optional=True)
-            case "override.git":
-                await clone(self.req, f"{repo}__override", "override.git", await head(self.req, "override.head"))
-            case "aliases.json":
-                published: dict[str, int] = {}
-                f = f"{SERVER}/{repo}__aliases/head"
-                h = (await self.req.read_text(f)).strip() if await self.req.exists(f) else ""
-                if h:
-                    work = self.req.scratch() / "aliases.git"
-                    url = (await self.req.read_text(BASE)).strip() + f"/{repo}__aliases"
-                    async with self.req.turn(makerfs.limit("ssh", 8)):
-                        await git(self.req, "clone", "-q", "--bare", "--single-branch", "--branch", "master", url, work,
-                                  say=True)
-                    # (a repository with no aliases.json yet has no aliases)
-                    if await git(self.req, f"--git-dir={work}", "ls-tree", h, "--", "aliases.json"):
-                        text = await git(self.req, f"--git-dir={work}", "cat-file", "blob", f"{h}:aliases.json")
-                        published = published_aliases(text.decode())
-                aliases = dict(published)
-                following = max(published.values(), default=0) + 1
-                commits = await self.req.read_text("milestones/live/prepared/commits")
-                for csid in sorted(line.split()[0] for line in commits.splitlines()):
-                    if csid not in aliases:
-                        aliases[csid] = following
-                        following += 1
-                self.req.out("aliases.json").write_text(json.dumps(aliases, indent=2, sort_keys=True) + "\n")
-            case "config.json":
-                config = (await self.req.read_json(self.course / "config.json"))["projects"].get(self.project.name)
-                self.req.out("config.json").write_text(
-                    json.dumps(config, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
-            case "test_extensions":
-                exts = (await self.req.read_json("config.json")).get("test_extensions") or []
-                self.req.out(name).write_text("".join(f"{e}\n" for e in exts))
-            case "docker_file" | "cores":
-                v = (await self.req.read_json("config.json")).get(name)
-                self.req.out(name).write_text(f"{v}\n" if v not in (None, "") else "")
+        return f"{self.course.name}_{self.project.name}"
+
+    @entry
+    async def head(self) -> str:
+        h = await head_of(self.req, self.repo())
+        if not h.strip():
+            fail(f"{self.repo()} has no master")
+        return h
+
+    @entry
+    async def git(self) -> Path:
+        return await clone(self.req, self.repo(), self.at("git"), await read_head(self.req, "head"))
+
+    @entry
+    async def checkout(self) -> Path:
+        # exactly the probed commit
+        h = await read_head(self.req, "head")
+        self.req.say(f"checking out {self.repo()} at {h[:10]}")
+        out = self.at("checkout")
+        out.mkdir()
+        await checkout(self.req, "git", h, out)
+        return out
+
+    @entry("override.head")
+    async def override_head(self) -> str:
+        return await head_of(self.req, f"{self.repo()}__override", optional=True)
+
+    @entry("override.git")
+    async def override_git(self) -> Path:
+        return await clone(self.req, f"{self.repo()}__override", self.at("override.git"),
+                           await read_head(self.req, "override.head"))
+
+    @entry("config.json")
+    async def config_json(self) -> str:
+        assert self.project is not None
+        config = (await self.req.read_json(self.course / "config.json", CourseConfig))["projects"].get(self.project.name)
+        return json.dumps(config, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+    @entry("aliases.json")
+    async def aliases_json(self) -> str:
+        repo = self.repo()
+        published: dict[str, int] = {}
+        f = f"{SERVER}/{repo}__aliases/head"
+        h = (await self.req.read_text(f)).strip() if await self.req.exists(f) else ""
+        if h:
+            work = self.req.scratch() / "aliases.git"
+            url = (await self.req.read_text(BASE)).strip() + f"/{repo}__aliases"
+            async with self.req.turn(makerfs.limit("ssh", 8)):
+                await git(self.req, "clone", "-q", "--bare", "--single-branch", "--branch", "master", url, work,
+                          say=True)
+            # (a repository with no aliases.json yet has no aliases)
+            if await git(self.req, f"--git-dir={work}", "ls-tree", h, "--", "aliases.json"):
+                text = await git(self.req, f"--git-dir={work}", "cat-file", "blob", f"{h}:aliases.json")
+                published = published_aliases(text.decode())
+        aliases = dict(published)
+        following = max(published.values(), default=0) + 1
+        commits = await self.req.read_text("milestones/live/prepared/commits")
+        for csid in sorted(line.split()[0] for line in commits.splitlines()):
+            if csid not in aliases:
+                aliases[csid] = following
+                following += 1
+        return json.dumps(aliases, indent=2, sort_keys=True) + "\n"
+
+    async def setting(self, name: str) -> makerfs.Json:
+        """its config.json's `name` (None if it hasn't one)"""
+        return (await self.req.read_json("config.json", dict[str, makerfs.Json])).get(name)
+
+    @entry
+    async def test_extensions(self) -> str:
+        exts = await self.setting("test_extensions") or []
+        if not isinstance(exts, list):
+            fail(f"test_extensions is {exts!r}, not a list")
+        return "".join(f"{e}\n" for e in exts)
+
+    @entry
+    async def docker_file(self) -> str:
+        v = await self.setting("docker_file")
+        return f"{v}\n" if v not in (None, "") else ""
+
+    @entry
+    async def cores(self) -> str:
+        v = await self.setting("cores")
+        return f"{v}\n" if v not in (None, "") else ""

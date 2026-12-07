@@ -17,12 +17,12 @@ import stat
 from pathlib import Path
 
 import makerfs
-from makerfs import MountPath, fail
+from makerfs import MountPath, entry, fail
 
 
-def write_json(req: makerfs.Request, name: str, value: object) -> None:
+def as_json(value: object) -> str:
     """`value` as JSON, its keys sorted: the same value, the same bytes"""
-    req.out(name).write_text(json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+    return json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
 def user(uid: int) -> str:
@@ -32,10 +32,9 @@ def user(uid: int) -> str:
         return str(uid)
 
 
-class Course(makerfs.Maker):
-    def __init__(self, req: makerfs.Request, course: MountPath | None = None, **_: MountPath | None) -> None:
-        super().__init__(req)
-        self.course = course
+class Course(makerfs.Directory):
+    # (not given when names() is asked, of courses/)
+    course: MountPath | None = None
 
     def label(self) -> str:
         return f"course {self.course.name if self.course else '*'}"
@@ -46,33 +45,35 @@ class Course(makerfs.Maker):
         return 1
 
     async def names(self) -> makerfs.Names:
-        courses = await self.req.read_json("../courses.json")
+        courses = await self.req.read_json("../courses.json", dict[str, dict[str, makerfs.Json]])
         return [name for name, c in courses.items() if c.get("active") not in (None, False)]
 
-    async def list(self) -> makerfs.Names:
-        return ["config.json", "enrollment.json"]
-
-    async def produce(self, name: str) -> None:
-        # (produce is asked of an instance: its course is set)
+    def name(self) -> str:
+        # (an entry is asked of an instance: its course is set)
         assert self.course is not None
-        course = self.course.name
-        match name:
-            case "config.json":
-                write_json(self.req, "config.json", (await self.req.read_json("../../courses.json")).get(course))
-            case "enrollment.json":
-                await self.req.clock("dropbox")
-                # (the dropbox is on this machine, outside the mount)
-                d = Path((await self.req.read_text("../../dropbox_path")).strip(), course)
-                if not d.is_dir():
-                    fail(f"no dropbox directory for {course} ({d})")
-                keeper = user(os.geteuid())
-                keys = {}
-                for f in sorted(d.glob("*.pub")):
-                    st = f.lstat()
-                    if not stat.S_ISREG(st.st_mode):
-                        continue
-                    owner = user(st.st_uid)
-                    if owner not in (f.stem, keeper):
-                        fail(f"{f}: owned by {owner}, not {f.stem} (or {keeper})")
-                    keys[f.stem] = f.read_text().strip()
-                write_json(self.req, "enrollment.json", keys)
+        return self.course.name
+
+    @entry("config.json")
+    async def config_json(self) -> str:
+        courses = await self.req.read_json("../../courses.json", dict[str, makerfs.Json])
+        return as_json(courses.get(self.name()))
+
+    @entry("enrollment.json")
+    async def enrollment_json(self) -> str:
+        course = self.name()
+        await self.req.clock("dropbox")
+        # (the dropbox is on this machine, outside the mount)
+        d = Path((await self.req.read_text("../../dropbox_path")).strip(), course)
+        if not d.is_dir():
+            fail(f"no dropbox directory for {course} ({d})")
+        keeper = user(os.geteuid())
+        keys = {}
+        for f in sorted(d.glob("*.pub")):
+            st = f.lstat()
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            owner = user(st.st_uid)
+            if owner not in (f.stem, keeper):
+                fail(f"{f}: owned by {owner}, not {f.stem} (or {keeper})")
+            keys[f.stem] = f.read_text().strip()
+        return as_json(keys)

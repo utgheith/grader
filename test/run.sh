@@ -64,8 +64,12 @@ export MAKERFS_LOG="$work/log"
 : > "$ws/log"
 ln -s "$ws/log" "$work/fs.err"
 failed=0
+# (the makers' Python: setup's venv, .venv/, if it's made; else makerfs's
+# default, python3)
+pyflag=()
+[ -x "$top/.venv/bin/python" ] && pyflag=(--python "$top/.venv/bin/python")
 mounted() { # makerfs's flags
-  "$mf/target/debug/makerfs" "$@" "$ws" 2>> "$work/fs.err" &
+  "$mf/target/debug/makerfs" "${pyflag[@]}" "$@" "$ws" 2>> "$work/fs.err" &
   fs=$!
   for _ in $(seq 50); do mountpoint -q "$mnt" && break; sleep 0.1; done
   cd "$mnt" || exit 1

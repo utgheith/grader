@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 import makerfs
-from makerfs import MountPath
+from makerfs import MountPath, entry
 
 
 async def git(req: makerfs.Request, g: MountPath, *args: str) -> bytes:
@@ -64,12 +64,13 @@ async def checkout(req: makerfs.Request, g: MountPath, commit: str, into: Path) 
     await makerfs.blocking(dated, into, listed, when)
 
 
-class Code(makerfs.Maker):
-    def __init__(self, req: makerfs.Request, course: MountPath, project: MountPath, student: MountPath,
-                 commit: MountPath, override: MountPath | None = None, **_: MountPath | None) -> None:
-        super().__init__(req)
-        self.course, self.project = course, project
-        self.student, self.commit, self.override = student, commit, override
+class Code(makerfs.Directory):
+    course: MountPath
+    project: MountPath
+    student: MountPath
+    commit: MountPath
+    # (not given when names() is asked, of <commit>/: there are none)
+    override: MountPath | None = None
 
     def label(self) -> str:
         override = self.override.name[:7] if self.override else ""
@@ -80,17 +81,13 @@ class Code(makerfs.Maker):
         # (raised when what it makes changes: see makerfs.Maker.version)
         return 1
 
-    async def list(self) -> makerfs.Names:
-        return ["code/"]
-
-    async def produce(self, name: str) -> None:
-        if name != "code":
-            return
-        # (produce is asked of an instance: its override is set)
+    @entry
+    async def code(self) -> Path:
+        # (an entry is asked of an instance: its override is set)
         assert self.override is not None
         student, commit, override = self.student.name, self.commit.name, self.override.name
         self.req.say(f"preparing {student} at {commit[:10]}")
-        out = self.req.out("code")
+        out = self.at("code")
         out.mkdir()
         g = self.project / "submissions" / student / "git"
         await checkout(self.req, g, commit, out)
@@ -108,3 +105,4 @@ class Code(makerfs.Maker):
         if when.endswith("Z"):
             when = when[:-1] + "+00:00"
         (out / "prepared_commit").write_text(f"{commit}\n{when}\n")
+        return out

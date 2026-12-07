@@ -31,4 +31,4 @@ class Runs(makerfs.Maker):
         return 1
 
     async def names(self) -> makerfs.Names:
-        return sorted(await self.req.read_json(self.course / "enrollment.json"))
+        return sorted(await self.req.read_json(self.course / "enrollment.json", dict[str, str]))
