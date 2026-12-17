@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # bump: moves makerfs/ to the newest makerfs, its branch's head (.gitmodules
-# names the branch: main), and checks the grader with it. If all's well,
+# names the branch), and checks the grader with it. If all's well,
 # the new commit is staged, for you to commit (with whatever needed it:
 # makers that use what's new); nothing is committed here.
 #
 #   1. update   git submodule update --remote makerfs: fetched from its
 #               remote (GitHub: only what's pushed), checked out
-#   2. build    makerfs's debug build (what test/run.sh runs)
+#   2. build    makerfs
 #   3. test     the grader's tests (test/run.sh), on it
-#   4. types    the grader's makers and runners (makerfs/tools/typecheck.sh)
-#   5. stage    git add makerfs, and the commits it moves over
+#   4. stage    git add makerfs, and the commits it moves over
 #
 # setup doesn't do this, on purpose: it checks out the commit this
 # repository pins, so every machine set up from a commit of the grader
@@ -68,11 +67,10 @@ fi
 echo "  ${old:0:10} -> ${new:0:10}:"
 git -C makerfs log --oneline "$old..$new" | sed 's/^/    /'
 
-run build "2. build makerfs (debug)" make -C makerfs build PROFILE=debug
+run build "2. build makerfs" make -C makerfs build
 run test "3. the grader's tests (test/run.sh)" test/run.sh
-run types "4. the grader's types" makerfs/tools/typecheck.sh "$top/template"
 
 git add makerfs
-echo "5. staged makerfs/ at ${new:0:10}: review, then commit it (with what needs it):"
+echo "4. staged makerfs/ at ${new:0:10}: review, then commit it (with what needs it):"
 echo "     git diff --cached --submodule=log"
 echo "     git commit"

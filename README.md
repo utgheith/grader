@@ -1,39 +1,37 @@
 # grader
 
-A course grader built on [makerfs](makerfs/README.md): a tree of files
-that makes itself. A test's result is made when it's read, and kept until
-something it depends on (the student's commit, the test) changes.
+A course grader. What's to be graded, and from what, is worked out by a tree
+of files that makes itself ([makerfs](makerfs/README.md)); the tests are run by
+as many runners as there's work for, on any number of machines. All they share
+is a PostgreSQL database.
 
 ```
 ./setup        # once, and again after a pull: makes this checkout ready
-./run          # a round of grading, in a container, for up to 15 minutes
+./run          # grading, all on this machine, for up to 15 minutes
 ```
 
 ## For students
 
 ### How your work is graded
 
-The grader is a tree of files that makes itself. Nothing is graded
-ahead of time: a result is made when someone (the grader's runner, or a
-TA) reads it, and kept until something it depends on changes.
-
-What happens after you push, simplified:
+Every so often, and at each deadline, the grader looks at what has been
+pushed, and lists the tests that are to be run and haven't been. What
+happens after you push, simplified:
 
 1. **The grader notices the push.** It asks the git server what changed
    (two cheap calls, however many repositories there are).
-2. **Your submission's `head` changes**, and only yours: other students'
-   files aren't touched.
-3. **Your code is prepared** for each milestone: your commit, the
-   course's overrides on top, and the tests.
-4. **Each test runs on it** (in a container, if the project names an
-   image). Runs are kept by your commit and the test's version, so the
-   same code and the same test reuse them rather than run again.
-5. **The milestone points at your latest runs.** Each test's result
-   (`pass`, `fail`, `timeout`) is a small file the grader reads.
+2. **Your commit is picked** for each milestone: the last by your
+   deadline, or the one you named.
+3. **What's missing is listed:** each test on your code that has no
+   result yet.
+4. **Each test runs on it,** in a container with no network: your commit,
+   the course's overrides on top, and the test. Results are kept by your
+   commit and the test's version, so the same code and the same test reuse
+   them rather than run again.
 
 Things that follow from this:
 
-- A run is reused while both your commit and the test's version are the
+- A result is reused while both your commit and the test's version are the
   same. Pushing the same commit again runs nothing.
 - Your code runs again when a test it's graded by changes, or is added
   (another student's, say): that test runs, on everyone's code, and only
@@ -42,141 +40,150 @@ Things that follow from this:
 - Your tests (if the course has you write some) run under an alias, so
   other students' code is tested by them without seeing your name.
 
-The details are in [DESIGN.md](DESIGN.md), and the ideas the system is
-built on (lazy evaluation, incremental computation, FUSE, transactions,
-model checking, ...) in
-[makerfs's README](makerfs/README.md#the-ideas-its-built-on).
+The details are in [DESIGN.md](DESIGN.md), and the ideas the tree is
+built on in [makerfs's README](makerfs/README.md).
 
 ## For TAs
 
-The grader's tree, `template/`, is mounted at `workspace/mount` (call
-it `G`; in the tests, it's `grader/` there, beside the stand-in server).
-
-Find a student's results:
+What came of the runs, from any machine that reaches the database:
 
 ```
-G/courses/COURSE/projects/PROJECT/milestones/MILESTONE/runs/CSID/latest/TEST/0/outcome
-cat G/courses/os101/projects/p1/milestones/phase1/runs/alice/latest/t0/0/outcome
+./grader results                                 # a table for each milestone
+./grader results os101/p1                        # a project's
+./grader results os101/p1/phase1/alice           # a student's: each test, and each run of it
+./grader results os101/p1/phase1/alice/t0        # a test's runs: where each ran, and the files it left
 ```
 
-- `latest/TEST` links to the runs on the code the milestone grades.
-- `0/`, `1/`, ...: a test's runs, each with its `outcome` and a `result/`
-  directory (its `.out`, `.err`, ...).
-- `G/courses/COURSE/projects/PROJECT/submissions/CSID/head`: the commit
-  graded.
-- Reading a result that isn't made yet makes it (and may run tests): it
-  can take a while.
-
-Run the grader, and report:
+A table says how many tests passed in each run, of those that have it:
 
 ```
-G/courses/os101/projects/p1/milestones/phase1/runner     # every student's, in one table
-G/runner CONFIG -time 3600                               # each course's, for an hour (CONFIG: the grader's config.json)
+== os101/p1/phase1 (3 tests, due 2026:09:08:23:59:59)
+student         run 0    run 1
+alice             2/3      2/3
+bob               0/3      0/3
 ```
 
-- Or `./run`: the grader's runner, in a container, mounted and taken
-  down for you (makerfs's
-  [mpod](makerfs/README.md#mpod-run-a-script-on-the-mount-in-a-container)).
+To grade:
 
-Pick up new pushes and enrollments:
-
-```
-touch G/.clock/git G/.clock/dropbox
-```
-
-- `G/warm` does this and lists every milestone, so a first `ls` is quick
-  (for cron).
-
-See what's going on:
-
-| Question | Tool |
+| Command | What it does |
 |---|---|
-| What's being made right now? | [`makerfs/tools/mtop`](makerfs/README.md#mtop-whats-being-made) |
-| How busy is it? | [`makerfs/tools/mstat`](makerfs/README.md#mstat-rates-like-iostat) |
-| Why did this run? What was it made from? | [`makerfs/tools/mdeps`](makerfs/README.md#mdeps-what-a-product-was-made-from) |
-| What's in the store, and how big? | [`makerfs/tools/mtree`](makerfs/README.md#mtree-whats-in-the-store) |
-| Stop it cleanly | [`makerfs/tools/mstop`](makerfs/README.md#mstop-stop-once-whats-being-made-is-made) |
+| `./run` | all of it, here: the list, then as many runners as this machine has threads for, for up to 15 minutes (`--time SECS`), then the tables |
+| `./grader schedule` | just the list: asks the git server and the dropbox, and puts what's to be run now in the database |
+| `./grader runner` | runs what's on the list, for ever. Start as many as you like, on any machine; stop any at any time |
+| `./grader status` | how old the list is, what's on it, what's being run, and what couldn't be, and why |
 
-A failed result reads as an I/O error. Why it failed is in its
-production log, under `workspace/store/production_logs/`, and in
-`workspace/log`.
+A student's code, as it's graded, with the tests, to take anywhere (on the
+machine that has the scheduler's `work/`):
 
-Most failures are another's: what reads a failed file fails too, and so
-on up. makerfs follows them back to what failed first, and that's the one
-to fix:
+```
+./grader tree cp -a courses/os101/projects/p1/milestones/phase1/prepared/alice /tmp/alice
+make -C /tmp/alice -k t0.test
+```
 
-- `workspace/log` says it: `failed to produce ... , as server/info failed: ...`
-- `.status` lists it (`failed_first`), with how many failures came of it.
-- When the script mpod runs fails, mpod prints that list:
-  ```
-  mpod:   what failed first, what caused the most failures first (runner's own output, tracebacks too: workspace/runner.log):
-  mpod:     server/info (3 more failed because of it):
-  mpod:       the server's info failed: ssh -p 22 git@git.example.com info: Host key verification failed
-  mpod:       its log: workspace/store/production_logs/server/info.log
-  ```
+`./grader tree` runs any command in the tree the list is worked out from, and
+makes what it reads: `./grader tree ls courses/os101/projects`, say. Seen
+without it, what hasn't been made yet is an empty file that can't be read.
+
+When something's wrong:
+
+- **A run that can't be made** (no such image, no such commit) is tried
+  again, later each time, and `./grader status` says why.
+- **A course, or a project, that can't be read** (a `courses.json` that's
+  wrong, say) is said by `schedule`, with what failed first. What was on its
+  list stays there, and the others aren't held up.
+- **What a runner says** is in `work/log/`, if `./run` started it.
+- [`makerfs/tools/mdeps`](makerfs/README.md) says what something in the tree was
+  made from.
 
 ## What's here
 
 | Path | What it is |
 |---|---|
-| `template/` | the grader's tree, what makerfs mounts: its makers build the courses, projects, submissions and runs from the git server and the dropbox ([DESIGN.md](DESIGN.md)) |
-| `test/` | its end-to-end tests (`test/run.sh`), on a stand-in git server with made-up students (`test/remotes/`) |
-| `makerfs/` | makerfs, a submodule: the file system and its tools (mpod, mtop, mdeps, ...) |
-| `tools/` | a submodule: the image the tests run in (`docker.io/library/tools:latest`) |
+| `template/` | the tree's makers: the courses, projects, submissions and milestones, from the git server and the dropbox ([DESIGN.md](DESIGN.md)) |
+| `src/` | the scheduler, the runner, the results, and the database's tables (`schema.sql`) |
+| `grader` | the commands, each `src/COMMAND.py` |
+| `run` | `grader run`: all of it on this machine |
+| `test/` | the tests, on a made-up git server (`test/server/`) with made-up students |
+| `makerfs/` | makerfs, a submodule |
+| `tools/` | a submodule: the images the tests run in, one per class |
 | `setup` | makes a machine and this checkout ready (below) |
-| `run` | made by `setup`: makerfs's mpod, as `local.toml` says |
-| `bump` | moves `makerfs/` to its branch's head (`main`), checks the grader with it, and stages it, to commit (`setup` keeps the pinned commit) |
-| `config.json` | the grader's settings: yours to copy here. It holds secrets, so git ignores it, and it stays out of the tree: `template/runner CONFIG` writes just the server and the dropbox from it into the tree |
-| `dropbox` | where its `dropbox_path` points, if it's here: the students' ssh keys |
-| `.python/`, `.venv/` | made by `setup`: the makers' Python, and its venv |
-| `workspace/` | made by `setup`: a ZFS file system with makerfs's store, logs and mount |
+| `bump` | moves `makerfs/` to its branch's head, checks the grader with it, and stages it, to commit (`setup` keeps the pinned commit) |
+
+and, not in git:
+
+| Path | What it is |
+|---|---|
+| `config.json` | the grader's settings: yours to copy here. It holds secrets: only the git server's address and the dropbox are read from it |
+| `local.env` | the database: libpq's settings, a line each |
+| `.venv/` | Python 3.15, and what `requirements.txt` says |
+| `work/` | this machine's: the scheduler's tree and hub, the runners' mirrors, code and caches, and logs. It can be removed when nothing's running: all of it is made again |
 
 ## setup
 
-`./setup [--pool POOL] [--quick]` takes these steps. It shows a line for
-each, with the details in `setup-out/NAME.out`. It can be run again: what's
-there is checked, not made again.
+`./setup [--quick]` shows a line for each step, with the details in
+`setup-out/NAME.out`. It can be run again: what's there is checked, not made
+again.
 
-1. **Packages:** Homebrew's (git, python, rustup, mypy, scala-cli, Quint,
-   podman, uv), and apt's for what needs root (ZFS, fuse3, uidmap).
+1. **Packages:** Homebrew's (git, rustup, uv, podman), and apt's for what
+   needs root (uidmap).
 2. **Submodules:** `makerfs/` and `tools/`, at the commits this
    repository pins.
 3. **`config.json`, the dropbox and the git server:** all three must be
-   there, and the server must answer over ssh. `template/registry` and
-   `template/dropbox`, the tree's settings, are made empty: the runner
-   writes them from `config.json`.
-4. **The workspace:** a ZFS file system at `workspace/`, made with
-   makerfs's `mzfs` (with sudo). Its tree is `workspace/tree ->
-   ../template`.
-5. **makerfs:** first the makers' Python: a CPython of uv's in `.python/`,
-   and a venv on it, `.venv/`. It's the grader's own, not the image's (the
-   image's `python3` is the students', fixed for the semester); both are in
-   this checkout, which the container sees at the same path. Then makerfs,
-   built and checked (its tests, lint, proofs and models),
-   then the grader's own tests and types. `--quick` only builds it.
-6. **The image:** `tools/publish --no-push`. The first build takes hours;
-   after that, only what changed is built again.
-7. **`local.toml`:** mpod's settings: the image, `template/runner
-   config.json -time 900`, and the dropbox and `config.json` shared; and
-   makerfs's: the makers' Python, `.venv/bin/python`.
-8. **`./run`.**
+   there, and the server must answer over ssh.
+4. **Python:** `.venv/`.
+5. **makerfs:** built, and tested (`--quick`: only built).
+6. **The database:** the one `local.env` says. Without one, PostgreSQL in a
+   container here, `grader-db`, that only this machine can reach.
+7. **The grader's tests** (not with `--quick`).
+
+Two things it doesn't do:
+
+- **The classes' images.** Each course's entry in `courses.json` names its
+  image, `"image": "NAME"`; `tools/SEMESTER/CLASS/docker NAME` builds it. A runner
+  takes only the runs whose image its machine has. Raising the entry's
+  `"image_version"` has every test run again; a new image alone doesn't.
+- **Scheduling.** `./run` does its own. With runners that stay up, have
+  cron run `./grader schedule` every minute or so.
+
+## More machines
+
+- **Runners:** on each, `./setup --runner`, a `local.env` for the database, and
+  the classes' images. They fetch the code over ssh from the scheduler's
+  machine, so it's told its address:
+  `./grader schedule --url ssh://HOST/home/me/grader/work/hub`.
+- **The database** has to accept connections from them, which the one `setup`
+  makes doesn't. Whoever has its password can read and change every result.
+- **Schedulers:** there can be more than one, each with its own `work/`. An older
+  look at the world doesn't replace a newer one's list.
+
+This hasn't been tried yet with more than one machine.
+
+## Backups
+
+The results are only in the database; all else can be made again, though
+every test would have to be run. With the one `setup` makes:
+
+```
+podman exec grader-db pg_dump -U postgres -Fc postgres > grader.dump
+podman exec -i grader-db pg_restore -U postgres -d postgres --clean --if-exists < grader.dump
+```
 
 ## Testing
 
 ```
-make -C makerfs e2e          # makerfs's own (it builds the debug makerfs this uses)
-test/run.sh                  # the grader's: mounts a copy of template/ beside test/remotes/ (on .venv/'s Python, if it's made)
-MAKERFS=~/src/makerfs test/run.sh                                       # with another makerfs checkout
-makerfs/tools/typecheck.sh "$PWD/template" "$PWD/test/remotes"          # the makers' types
+make test                      # the makers, then the commands: test/run.sh
+make cluster IMAGE=NAME        # schedulers, runners and the database killed at random (minutes)
+make lint                      # ruff, and the types
+MAKERFS=~/src/makerfs/target/release/makerfs test/run.sh     # with another makerfs
 ```
 
-GitHub runs the type checks and `test/run.sh` on every push and pull
-request (`.github/workflows/test.yml`), on the makerfs this repository
-pins. While makerfs is private, they need the `MAKERFS_TOKEN` secret: a
-token that can read it.
+They never use `config.json` or `local.env`: each has a database of its own.
+GitHub runs all three on every push and pull request
+(`.github/workflows/test.yml`).
 
-Never commit `config.json`, ssh keys, or anything about real students:
-this repository is public. The tests use made-up students for this reason.
+Never commit `config.json`, `local.env`, ssh keys, or anything about real
+students: this repository is public. The tests use made-up students for this
+reason.
 
 ## License
 

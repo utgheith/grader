@@ -1,0 +1,27 @@
+#!/bin/sh
+# grader COMMAND [ARG...]: the grader's commands. Each is src/COMMAND.py, whose
+# first lines say what it takes:
+#
+#   schedule   puts the list of what's to be run now in the database
+#   runner     runs what's on the list
+#   results    what came of it
+#   tree       runs a command in the tree that the list is worked out from
+#   status     how things are: the list, the runners, what couldn't be run
+#   database   makes the database ready
+#   run        all of it, on this machine (./run)
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+case ${1:-} in
+schedule | runner | results | tree | status | database | run) ;;
+*) sed -n '2,/^set/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2 ;;
+esac
+command=$1
+shift
+# (Homebrew's tools, podman among them, as setup installed them)
+for d in /home/linuxbrew/.linuxbrew/sbin /home/linuxbrew/.linuxbrew/bin; do
+    if [ -d "$d" ]; then PATH=$d:$PATH; fi
+done
+export PATH
+python=$here/.venv/bin/python
+[ -x "$python" ] || { echo "grader: no .venv/ (./setup makes it)" >&2; exit 1; }
+exec "$python" "$here/src/$command.py" "$@"

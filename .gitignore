@@ -1,12 +1,17 @@
 .vscode/
-/local.toml
+__pycache__/
 /config.json
 /dropbox
-/workspace
-
-/setup-out/
-__pycache__/
-/bump-out/
-# (the makers' Python: setup makes them)
-/.python/
+# (setup's, and the commands')
 /.venv/
+/.python/
+/local.env
+/setup-out/
+/bump-out/
+/work/
+# (the tree's settings are made in work/; these are what the grader on FUSE
+# left, and name its server)
+/local.toml
+/workspace
+/template/registry
+/template/dropbox

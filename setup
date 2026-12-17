@@ -1,51 +1,35 @@
 #!/usr/bin/env bash
-# setup [--pool POOL] [--quick]: makes this checkout a grader, ready to run
-# (./run). It can be run again: what's there already is checked, not made
-# again (but for the builds and the tests).
+# setup [--quick]: makes this checkout a grader, ready to run (./run). It can
+# be run again: what's there already is checked, not made again (but for the
+# builds and the tests).
 #
-#   1. packages   Homebrew's, as much as can be, the same on every
-#                 machine: Homebrew itself, if it isn't here; then git,
-#                 python, rustup (Rust: its stable), mypy, scala-cli,
-#                 Quint and podman. apt's (sudo) only what needs root or
-#                 the kernel: ZFS, fuse3 (a setuid fusermount3), uidmap
-#                 (rootless podman), podman's /etc/containers; and what
-#                 Homebrew needs to install. Homebrew's are first on the
-#                 PATH, here and in ./run
-#   2. submodules makerfs/ (makerfs and its tools) and tools/ (the tests'
-#                 image), at the commits this repository pins
-#   3. config     config.json, here (the grader's: it holds secrets, and is
-#                 never committed), and the dropbox its dropbox_path names;
-#                 and the git server, answering (ssh, as the grader asks it)
-#   4. workspace  workspace/, a ZFS file system of its own
-#                 (POOL/MACHINE/USER/grader: tools/mzfs, with sudo), with its
-#                 tree: workspace/tree -> ../template, the grader's
-#   5. makerfs    the makers' Python: a CPython of uv's, .python/, and a
-#                 venv on it, .venv/ (see below);
-#                 makerfs built, and checked: its unit and end-to-end tests, lint,
-#                 its proofs and its models (make test e2e lint verify
-#                 model); and the grader's tests (test/run.sh) and types
-#                 (tools/typecheck.sh); --quick: built only. The proofs with the Verus,
-#                 Z3 and Rust its CI pins (.github/workflows/verify.yml),
-#                 in ~/.local/share
-#   6. the image  tools/'s (tools/publish --no-push): the tests' toolchain,
-#                 docker.io/library/tools:latest. The first build takes long
-#                 (it builds GCC and QEMU); then only what changed
-#   7. local.toml mpod's settings: the image, the dropbox and config.json
-#                 shared, and the runner, template/runner CONFIG -time 900
-#                 (rounds for up to 15 minutes); makerfs's: the makers'
-#                 Python, .venv/'s
-#   8. ./run      what runs it: makerfs/tools/mpod, as local.toml says
+#   1. packages    Homebrew's, the same on every machine: Homebrew itself, if
+#                  it isn't here; then git, rustup (Rust: its stable), uv and
+#                  podman. apt's (sudo) only what needs root: uidmap (rootless
+#                  podman) and podman's /etc/containers; and what Homebrew
+#                  needs to install
+#   2. submodules  makerfs/ and tools/ (the classes' images), at the commits
+#                  this repository pins
+#   3. config      config.json, here (it holds secrets, and is never
+#                  committed), and the dropbox its dropbox_path names; and the
+#                  git server, answering (ssh, as the grader asks it)
+#   4. python      .venv/: the commands' and the makers' Python, and what
+#                  requirements.txt says
+#   5. makerfs     built, and its tests run
+#   6. the database  as local.env says: without one, PostgreSQL in a
+#                  container on this machine (grader database)
+#   7. the tests   the grader's (test/run.sh), on made-up students
 #
-# --pool POOL   the ZFS pool for the workspace (default: the one pool that
-#               isn't the system's, bpool or rpool)
-# --quick       build makerfs, but skip its tests, proofs and models
+# --quick       build, but skip the tests
+#
+# A machine that only has runners needs 1, 2, 4 and the classes' images
+# (tools/SEMESTER/CLASS/docker), and a local.env that names the database:
+#
+# --runner      just that
 #
 # Each step's work goes to a file of its own, setup-out/NAME.out; here,
 # only a line each, with a spinner while it runs, then how it went (and,
 # if it failed, the end of its file).
-#
-# What asks something of you (sudo, a missing config.json or dropbox, the
-# git server's host key) comes first; the long builds, unattended, last.
 #
 # Exits 0 when all's ready, 1 if something's left to do by hand (it says
 # what), 2 on a bad command line.
@@ -53,14 +37,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 top=$PWD
 
-pool=
 quick=
+runner=
 while [ $# -gt 0 ]; do
   case $1 in
-    --pool) [ $# -ge 2 ] || { echo "setup: --pool needs a pool" >&2; exit 2; }; pool=$2; shift 2 ;;
     --quick) quick=yes; shift ;;
+    --runner) runner=yes; shift ;;
     -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
-    *) echo "usage: setup [--pool POOL] [--quick]" >&2; exit 2 ;;
+    *) echo "usage: setup [--quick | --runner]" >&2; exit 2 ;;
   esac
 done
 
@@ -133,11 +117,10 @@ brew_env() {
 }
 
 step "1. packages"
-# (apt's, with sudo: only what needs root or the kernel, and what Homebrew
-# needs to be installed. ZFS's tools match its module; fusermount3 mounts
-# as you only setuid, and newuidmap and newgidmap, for rootless podman,
-# are setuid too; /etc/containers's policy and registries, podman's)
-apt_wanted="build-essential procps curl file git ca-certificates zfsutils-linux fuse3 uidmap golang-github-containers-common"
+# (apt's, with sudo: only what needs root, and what Homebrew needs to be
+# installed. newuidmap and newgidmap, for rootless podman, are setuid;
+# /etc/containers's policy and registries, podman's)
+apt_wanted="build-essential procps curl file git ca-certificates openssh-client uidmap golang-github-containers-common"
 missing=()
 for p in $apt_wanted; do
   dpkg-query -W -f='${Status}' "$p" 2> /dev/null | grep -q 'install ok installed' || missing+=("$p")
@@ -159,7 +142,7 @@ fi
 brew_env
 # (all the rest: Homebrew's, the same on every machine. What's there is
 # left as it is: brew upgrade's for when you choose)
-for p in git python unzip rustup mypy scala-cli quint podman uv; do
+for p in git rustup uv podman; do
   if v=$(brew list --versions "$p" 2> /dev/null) && [ -n "$v" ]; then
     note "✓ $v: there"
   else
@@ -179,28 +162,12 @@ if [ ! -e "$HOME/.config/containers/storage.conf" ]; then
 fi
 podman info > /dev/null 2>&1 || stop "podman doesn't run: $(podman info 2>&1 | tail -1)"
 note "✓ podman: $(podman info --format '{{.Store.GraphRoot}}, {{.Store.ImageStore.Number}} images')"
-# (fusermount3: the system's, setuid root, before Homebrew's libfuse's,
-# which podman's fuse-overlayfs brings, and which can't mount as you: in
-# ~/.local/bin, ahead of Homebrew's here and in ./run)
-mkdir -p "$HOME/.local/bin"
-ln -sfn /usr/bin/fusermount3 "$HOME/.local/bin/fusermount3"
-# (the PATH looked through again: ~/.local/bin may be new)
-hash -r
-f=$(command -v fusermount3)
-[ "$(stat -L -c '%u %A' "$f")" = "0 -rwsr-xr-x" ] || stop "the fusermount3 first on the PATH, $f, isn't setuid root: it can't mount as you"
-note "✓ fusermount3: the system's, setuid root ($f)"
 # (Rust: rustup's stable, if there's no toolchain yet)
 if rustup default > /dev/null 2>&1; then
   note "✓ Rust: $(rustup default | cut -d' ' -f1)"
 else
   task rust "installing Rust (rustup's stable)" rustup default stable
 fi
-for c in git python3 cargo mypy scala-cli quint podman; do
-  case $(command -v "$c" || echo none) in
-    /home/linuxbrew/*) ;;
-    *) note "! $c: $(command -v "$c" || echo none), not Homebrew's" ;;
-  esac
-done
 
 step "2. submodules"
 task submodules "checking out makerfs/ and tools/" git submodule update --init
@@ -213,197 +180,58 @@ for s in makerfs tools; do
 done
 git submodule status | while read -r line; do note "✓ $line"; done
 
-step "3. config.json, the dropbox, the git server"
-[ -f config.json ] ||
-  stop "no config.json here ($top/config.json): copy the grader's (it holds secrets; .gitignore keeps it out of git), and run setup again"
-chmod 600 config.json
-# (what's read of it: the dropbox, and the server, as the grader's makers
-# read them; nothing else of it is said)
-read_config='import json, os, sys
+if [ -z "$runner" ]; then
+  step "3. config.json, the dropbox, the git server"
+  [ -f config.json ] ||
+    stop "no config.json here ($top/config.json): copy the grader's (it holds secrets; .gitignore keeps it out of git), and run setup again"
+  chmod 600 config.json
+  # (what's read of it: the dropbox, and the server, as the grader's makers
+  # read them; nothing else of it is said)
+  read_config='import json, os, sys
 c = json.load(open(sys.argv[1]))
 g = c.get("gitolite") or {}
 box = c.get("dropbox_path") or ""
 print(os.path.join(os.path.expanduser("~"), box) if box else "")
 print(g.get("user", ""), g.get("host", ""), g.get("port", ""))'
-{ read -r dropbox; read -r guser ghost gport; } < <(python3 -I -c "$read_config" config.json)
-[ -n "$dropbox" ] || stop "config.json has no dropbox_path"
-[ -d "$dropbox" ] || stop "no dropbox at $dropbox (config.json's dropbox_path): put it there, and run setup again"
-note "✓ dropbox: $dropbox ($(find "$dropbox" -mindepth 1 -maxdepth 1 -type d | wc -l) courses)"
-[ -n "$guser" ] && [ -n "$ghost" ] && [ -n "$gport" ] || stop "config.json has no gitolite user, host and port"
-# (as the server's maker asks it: no prompt, so an unknown host key, or a
-# key it won't take, fails here rather than in a run)
-if ! err=$(ssh -o BatchMode=yes -o ConnectTimeout=20 -o LogLevel=ERROR -p "$gport" "$guser@$ghost" info 2>&1 > /dev/null); then
-  stop "the git server ($ghost) doesn't answer: ${err:-ssh failed}
-  (an unknown host key: ssh -p $gport $guser@$ghost info, once, to check and accept it;
-   a key it won't take: add $(ls "$HOME"/.ssh/id_*.pub 2> /dev/null | head -1) there)"
+  { read -r dropbox; read -r guser ghost gport; } < <(python3 -I -c "$read_config" config.json)
+  [ -n "$dropbox" ] || stop "config.json has no dropbox_path"
+  [ -d "$dropbox" ] || stop "no dropbox at $dropbox (config.json's dropbox_path): put it there, and run setup again"
+  note "✓ dropbox: $dropbox ($(find "$dropbox" -mindepth 1 -maxdepth 1 -type d | wc -l) courses)"
+  [ -n "$guser" ] && [ -n "$ghost" ] && [ -n "$gport" ] || stop "config.json has no gitolite user, host and port"
+  # (as the server's maker asks it: no prompt, so an unknown host key, or a
+  # key it won't take, fails here rather than in a run)
+  if ! err=$(ssh -o BatchMode=yes -o ConnectTimeout=20 -o LogLevel=ERROR -p "$gport" "$guser@$ghost" info 2>&1 > /dev/null); then
+    stop "the git server ($ghost) doesn't answer: ${err:-ssh failed}
+    (an unknown host key: ssh -p $gport $guser@$ghost info, once, to check and accept it;
+     a key it won't take: add $(ls "$HOME"/.ssh/id_*.pub 2> /dev/null | head -1) there)"
+  fi
+  note "✓ the git server ($ghost): answers"
 fi
-note "✓ the git server ($ghost): answers"
-# (the tree's settings, which the runner writes from config.json, as
-# ./run passes it: there, empty, for it to write, as makerfs takes no new
-# name beside the tree's maker. Not in git: they name the server)
-for f in registry dropbox; do [ -e "template/$f" ] || : > "template/$f"; done
 
-step "4. workspace"
-ws=$top/workspace
-if [ "$(findmnt -n -o FSTYPE --target "$ws" 2> /dev/null)" = zfs ] && mountpoint -q "$ws"; then
-  note "✓ a ZFS file system already: $(findmnt -n -o SOURCE "$ws")"
-else
-  if [ -e "$ws" ] && [ -n "$(ls -A "$ws")" ]; then
-    stop "$ws is there, not empty, and not a ZFS file system of its own: move it, and run setup again"
-  fi
-  if [ -z "$pool" ]; then
-    pools=$(zpool list -H -o name | grep -v -x -e bpool -e rpool || true)
-    [ "$(wc -w <<< "$pools")" = 1 ] || stop "which ZFS pool for the workspace? setup --pool POOL (there's: $(zpool list -H -o name | tr '\n' ' '))"
-    pool=$pools
-  fi
-  dataset=$pool/$(hostname -s)/$USER/grader
-  [ -d "$ws" ] && rmdir "$ws"
-  sudo_now "for tools/mzfs, to make $dataset"
-  task zfs "making $dataset, at workspace/ (tools/mzfs)" makerfs/tools/mzfs "$dataset" "$ws"
+step "4. python"
+make_venv() {
+  [ -x .venv/bin/python ] && [ "$(.venv/bin/python -c 'import sys; print("%d.%d" % sys.version_info[:2])')" = 3.15 ] ||
+    uv venv --clear --managed-python --python 3.15 .venv
+  uv pip install --python .venv/bin/python -r requirements.txt
+}
+task python "the commands' and the makers' Python, .venv/ (uv)" make_venv
+
+if [ -n "$runner" ]; then
+  [ -e local.env ] || stop "no local.env here: say which database (PGHOST=..., PGUSER=..., PGPASSWORD=..., PGDATABASE=..., a line each)"
+  printf '\nsetup: ready: ./grader runner\n'
+  exit 0
 fi
-if [ "$(readlink "$ws/tree" || true)" != ../template ]; then
-  ln -sfn ../template "$ws/tree"
-fi
-note "✓ its tree: workspace/tree -> $(readlink "$ws/tree")"
 
 step "5. makerfs"
-# The makers' Python: the grader's own, as makerfs is, not the image's.
-# The image is the students' toolchain (tools/), fixed for a semester, its
-# python3 the one their tests run; the makers' may move with the grader. A
-# CPython of uv's (standalone: it runs in the image too) in .python/, and
-# a venv on it, .venv/, for what the makers import: both in this checkout,
-# which mpod mounts in the container where it is, so the makers run on the
-# same Python there as here, in the tests (local.toml's [makerfs] python).
-makers_python=3.15
-venv=$top/.venv
-export UV_PYTHON_INSTALL_DIR=$top/.python
-have=$("$venv/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2> /dev/null || true)
-if [ "$have" = "$makers_python" ]; then
-  note "✓ the makers' Python: $("$venv/bin/python" --version), .venv/"
-else
-  task makers-python "the makers' Python $makers_python (uv): .python/, and a venv on it, .venv/" \
-    uv venv --clear --managed-python --python "$makers_python" "$venv"
-fi
-# (its interpreter in this checkout, not elsewhere: the container sees only
-# what's mounted)
-base=$(readlink -f "$venv/bin/python")
-case $base in
-  "$top/.python/"*) ;;
-  *) stop "the makers' venv, .venv/, is on $base, not a Python in .python/: rm -rf .venv, and setup again" ;;
-esac
-if [ -z "$quick" ]; then
-  # (Verus, and the Z3 and Rust it's run with: the releases makerfs's
-  # verify workflow pins, so its proofs are checked here as there. Neither's
-  # Homebrew's: it has no Verus, and a newer Z3 than Verus takes)
-  pin() { sed -n "s/^ *$1: *//p" makerfs/.github/workflows/verify.yml | head -1; }
-  verus_release=$(pin VERUS_RELEASE) verus_rust=$(pin VERUS_RUST) z3_version=$(pin Z3)
-  [ -n "$verus_release" ] && [ -n "$verus_rust" ] && [ -n "$z3_version" ] ||
-    stop "makerfs/.github/workflows/verify.yml pins no VERUS_RELEASE, VERUS_RUST and Z3"
-  share=$HOME/.local/share
-  export VERUS=$share/verus/$verus_release/verus-x86-linux/verus
-  if [ -x "$VERUS" ]; then
-    note "✓ Verus $verus_release: there"
-  else
-    verus_install() {
-      mkdir -p "$share/verus/$verus_release"
-      curl -fSL -o "$share/verus/$verus_release/verus.zip" \
-        "https://github.com/verus-lang/verus/releases/download/release/$verus_release/verus-$verus_release-x86-linux.zip"
-      unzip -o "$share/verus/$verus_release/verus.zip" -d "$share/verus/$verus_release"
-    }
-    task verus "installing Verus $verus_release" verus_install
-  fi
-  if rustup toolchain list | grep -q "^$verus_rust-"; then
-    note "✓ Rust $verus_rust (Verus's): there"
-  else
-    task verus-rust "installing Rust $verus_rust (Verus's)" rustup toolchain install "$verus_rust" --profile minimal
-  fi
-  z3=z3-$z3_version-x64-glibc-2.39
-  export VERUS_Z3_PATH=$share/z3/$z3/bin/z3
-  if [ -x "$VERUS_Z3_PATH" ]; then
-    note "✓ Z3 $z3_version: there"
-  else
-    z3_install() {
-      mkdir -p "$share/z3"
-      curl -fSL -o "$share/z3/$z3.zip" "https://github.com/Z3Prover/z3/releases/download/z3-$z3_version/$z3.zip"
-      unzip -o "$share/z3/$z3.zip" -d "$share/z3"
-    }
-    task z3 "installing Z3 $z3_version" z3_install
-  fi
-fi
 task build "building makerfs" make -C makerfs build
-if [ -n "$quick" ]; then
-  note "(--quick: no tests, lint, proofs or models)"
-else
-  task test "its unit tests" make -C makerfs test
-  task e2e "its end-to-end tests" make -C makerfs e2e
-  task lint "its lint (clippy, mypy)" make -C makerfs lint
-  task verify "its proofs (Verus)" make -C makerfs verify
-  task model "its models (Scala, Quint)" make -C makerfs model
-  # (the grader's own: its tree's makers, on the stand-in server, with
-  # the makerfs just built)
-  task grader-e2e "the grader's end-to-end tests" env MAKERFS="$top/makerfs" test/run.sh
-  task grader-types "the grader's types (mypy)" makerfs/tools/typecheck.sh "$top/template" "$top/test/remotes"
+[ -n "$quick" ] || task e2e "its tests" make -C makerfs test e2e
+
+step "6. the database"
+task database "the database: there, with its tables" ./grader database
+
+if [ -z "$quick" ]; then
+  step "7. the grader's tests"
+  task tests "its end-to-end tests" test/run.sh
 fi
-
-step "6. the image"
-image=docker.io/library/tools:latest
-publish() { cd tools && ./publish --no-push; }
-task image "building the tests' image (tools/publish; hours the first time, then what's changed)" publish
-podman image exists "$image" || stop "tools/publish made no $image"
-note "✓ $image"
-
-step "7. local.toml"
-# (made by setup, and made again by it, unless that first line's gone)
-mark="# made by ./setup, and made again each time it runs: take this line out to keep your changes"
-if [ -e local.toml ] && [ "$(head -1 local.toml)" != "$mark" ]; then
-  note "✓ yours (its first line isn't setup's): left as it is"
-else
-  python3 -I - "$mark" "$image" "$dropbox" "$top/config.json" "$venv/bin/python" > local.toml << 'EOF'
-import json, sys
-mark, image, dropbox, config, python = sys.argv[1:]
-s = json.dumps  # (a TOML basic string, as JSON writes one)
-print(f"""{mark}
-#
-# mpod's settings (makerfs/tools/mpod.toml has each, and what it means):
-# the grader's runner, in the tests' image, rounds for up to 15 minutes.
-# ./run's options are over these: ./run --timeout 60, say.
-
-[mpod]
-image = {s(image)}
-script = "template/runner"
-# (config.json, which the runner takes: the server and dropbox it says)
-args = [{s(config)}, "-time", "900"]
-workspace = "workspace"
-# (the dropbox, config.json's dropbox_path: the students' keys; and
-# config.json, for the runner, in the container)
-share = [{s(dropbox)}, {s(config)}]
-
-[makerfs]
-# (the makers' Python, made by setup: .venv/, a venv on .python/'s; in
-# this checkout, which the container sees where it is)
-python = {s(python)}""")
-EOF
-  note "✓ made: $image, template/runner config.json -time 900, the dropbox and config.json shared, the makers' Python .venv/"
-fi
-
-step "8. ./run"
-cat > run << 'EOF'
-#!/usr/bin/env bash
-# run [MPOD OPTION]...: the grader, under mpod, as local.toml says (made by
-# ./setup, and made again by it). Its options are mpod's (makerfs/tools/mpod
-# --help): ./run --timeout 60, say.
-set -euo pipefail
-cd "$(dirname "$0")"
-# (its settings: what to run, and in which image; without them, mpod would
-# take a script given here for a Dockerfile)
-[ -f local.toml ] || { echo "run: no local.toml: ./setup makes it, once all before it is done" >&2; exit 2; }
-# (Homebrew's tools, podman and cargo among them, as setup installed them)
-eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-# (and ~/.local/bin's fusermount3, the system's: Homebrew's can't mount)
-export PATH="/home/linuxbrew/.linuxbrew/opt/rustup/bin:$HOME/.local/bin:$PATH"
-exec makerfs/tools/mpod "$@"
-EOF
-chmod +x run
-note "✓ ./run"
 
 printf '\nsetup: ready: ./run\n'

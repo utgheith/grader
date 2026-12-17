@@ -1,0 +1,9 @@
+# Ruff's settings: `make format` formats the Python, `make lint` checks it
+line-length = 120
+target-version = "py314"
+src = ["src", "test", "template/lib"]
+
+[lint]
+# F: pyflakes (names unused, or undefined); I: imports, sorted; UP: what a
+# newer Python says better
+select = ["F", "I", "UP"]

@@ -1,483 +1,328 @@
 # The grader
 
-`template/` is a [makerfs](makerfs/README.md) tree (makerfs is a
-submodule, `makerfs/`; its [DESIGN.md](makerfs/DESIGN.md) says what a
-tree, a maker, a template and a clock are). It builds a course grader's
-courses and projects from its git server, a gitolite server, laid out
-like this:
+Two halves, which share only a database:
+
+- **Schedulers** work out what's to be run: from the git server, the dropbox,
+  the time, and the results there are. A scheduler makes the list, puts it in the database in
+  place of the one there, and exits.
+- **Runners** take runs off the list, make them, and put what came of them in
+  the database. A runner stays up for as long as there's work for it.
+
+Neither needs the other to be there. Runners come and go with the load;
+one scheduler is enough, and a second is for when the first is gone.
+
+```
+git server ─┐                                  ┌─ runner ─ a container per run
+dropbox ────┼─ scheduler ─ list ─┐   ┌─ claims ─┼─ runner
+the time ───┘      │             database       └─ runner
+                   │             │     └─ results ─ grader results
+                   └─ results ───┘
+```
+
+## The world
+
+The courses come from a gitolite server, laid out like this:
 
 - **The registry** is the repository `courses_config`. Its `courses.json`
-  maps each course to `{active, projects: {NAME: {active, …}}, …}`.
+  maps each course to `{active, image, image_version, projects: {NAME: {active, …}}, …}`.
 - **Each project has a repository**, `<course>_<project>`, holding its
-  starting code. These repositories sit next to `courses_config` on the
-  server.
-- **Enrollment comes from the dropbox**, a directory on this machine
+  starting code. Students' are `<course>_<project>_<csid>`, the staff's tests and
+  Makefiles `<course>_<project>__override`.
+- **Enrollment comes from the dropbox**, a directory on the scheduler's machine
   where students drop their ssh keys, `<dropbox>/<course>/<csid>.pub`.
 - **Only active courses and active projects** are considered.
 - **Everything is read from branch `master`.**
 
-Below, `grader/` is the template where it's mounted: the mount's top
-when it's the whole tree (`workspace/tree` a link to `template`), or
-`grader/` in it (as the tests mount it, beside the stand-in server).
+Which server and which dropbox is in the grader's `config.json`. Two things are read from it:
+`gitolite` (`user`, `host`, `port`) and `dropbox_path`. Nothing else of it
+is read or kept, since the file holds secrets.
 
-The settings are two files in `grader/`. The first line of
-`grader/registry` is `courses_config`'s URL, such as
-`ssh://git@git.example.com:22/courses_config`, or a path in the mount
-(the tests' stand-in server, `remotes/courses_config`: see below), and
-the first line of `grader/dropbox` is the dropbox, absolute or relative
-to your home directory.
+## The scheduler
 
-The grader's runner writes them, from the grader's own config file:
-`grader/runner CONFIG ...`, CONFIG required (`./run` passes
-`config.json`, as `local.toml` says). Only two things are read from it:
-`gitolite` (`user`, `host`, `port`), the server, whose `courses_config`
-is the registry, and `dropbox_path`, the dropbox. Nothing else in it is
-read, and only those two values reach the tree and the store (as
-`base` and `dropbox_path`), since the file holds secrets; it stays where
-it is, outside the tree. A setting already as CONFIG says isn't written,
-so nothing that read it is made again; one that changed is a source
-changed, and what read it is made again. The two files aren't in git
-(`template/.gitignore`): they name the server. `setup` makes them,
-empty, as the runner writes them through the mount, and makerfs takes
-no new name beside a maker. Until a runner has written them, the
-grader's makers fail, and say so. Makers run git with ssh in batch
-mode, so they use your ssh agent or keys and never prompt. A server that
-can't be reached is a failed production: you get EIO, and the reason is in
-its production log, under the store's `production_logs/`.
+`grader schedule` takes these steps, and exits:
 
-Each level's maker is in its place in the tree. Where a level has one
+1. **Its tree is brought up to date** ([tree.py](src/tree.py)). `work/tree` has a
+   copy of `template/`, of which only files that differ are written, and the two settings
+   (`registry`, `dropbox`). Its clocks (`clock/git`, `clock/dropbox`) are
+   touched, so the server and the dropbox are looked at again.
+2. **[todo.py](src/todo.py) is run in it, under [makerfs](makerfs/README.md).** It reads each
+   milestone's `wanted`, and makerfs makes again what that depends on and
+   has changed.
+3. **The list is worked out:** what's wanted, less what has a result, in order.
+4. **The commits it needs are pinned** in `work/hub`.
+5. **The list replaces the one in the database.**
+
+It keeps nothing it can't make again. So it can be killed at any point, or run twice at
+once in two places. In one place, the second waits for the first (`work/lock`).
+
+### The tree
+
+Each level's maker is in its place in the template. Where a level has one
 directory per thing (course, project, student, milestone, repository),
 it's a template, and the maker knows which thing it's making from its
-variable. The source tree:
+variable (`$course`). What the tree has, once made:
 
 ```
-grader/
-  registry, dropbox        settings (runner CONFIG writes them)
-  (maker)/                 base, registry.head, courses.json
-  server/(maker)/          info, history
-  server/repos/<repo>/     $repo
-  courses/<course>/        $course
-    students/(maker)/
-    projects/<project>/    $project
-      submissions/<student>/      $student
-      runs/<student>/             $student
-        <commit>/<override>/      $commit, $override: take mkdir
-          <test>/<hash>/<n>/      $test, $hash, $n: take mkdir
-      milestones/<milestone>/     $milestone
-        deadlines/(maker)/
-        prepared/(maker)/
-        runs/<student>/           $student, and runner: runs the tests on their code
-        runner, runner.py         runs every student's (as each level's, above, runs those below)
+registry, dropbox          settings
+base                       the server's URL
+dropbox_path               the dropbox
+registry.head              courses_config's commit (from server/)
+courses.json               its courses.json, at that commit
+server/
+  info                     its repositories (ssh info; reads clock/git)
+  history                  `repo sha` per repository (ssh history)
+  repos/os101_p1/          one per repository info lists
+    state                  its commit in history, `unlisted`, or `unknown`
+    head                   its master's commit
+courses/os101/             one per active course
+  config.json              the course's own entry in courses.json
+  image, image_version     the image its tests run in; raised, all of them run again
+  enrollment.json          from the dropbox (reads clock/dropbox): {csid: key}
+  students/CSID            their ssh key
+  projects/p1/             one per active project
+    head, git/             os101_p1's commit, and a bare clone with it
+    checkout/              its files at that commit
+    override.head, override.git/  os101_p1__override's (empty: none)
+    config.json            the project's own entry in the course's config.json
+    test_extensions, cores settings in that: the threads a test is given (empty: 1)
+    aliases.json           {csid: alias}: the names students' tests run as
+    submissions/CSID/      one per enrolled student
+      head, git/           os101_p1_CSID's commit (empty: none), and a bare clone with it
+    milestones/phase1/     one per milestone, and live
+      milestone.json       its settings
+      deadline, weight, extensions, test_names  each from that
+      tests/               the files of its tests, TEST.EXT
+      deadlines/CSID       each student's, extension added, as a time
+      prepared/CSID/       their code, the overrides and the tests
+      prepared/commits     a line per student: CSID, and the commit graded
+      wanted               all there is to know to run its tests
 ```
 
-(each with its `(maker)/maker.py`), and what the mount shows:
+**The server is asked as little as it can be:**
 
-```
-grader/
-  registry, dropbox
-  base                     the server's URL
-  dropbox_path             the dropbox
-  registry.head            courses_config's commit (from server/)
-  courses.json             its courses.json, at that commit
-  server/                  what the git server has, asked as the grader asks
-    info                   probe: its repositories (`ssh info`, reads .clock/git)
-    history                probe: `repo sha` per repository (`ssh history`)
-    repos/                 a directory per repository info lists
-      os101_p1/
-        state              its commit in history, `unlisted`, or `unknown`
-        head               its master's commit
-  courses/                 a directory per active course
-    os101/
-      config.json          the course's own entry in courses.json
-      enrollment.json      from the dropbox (reads .clock/dropbox): {csid: key}
-      students/            a file per enrolled student: their ssh key
-      projects/            a directory per active project
-        p1/
-          head             os101_p1's commit (from server/)
-          git/             a bare clone with that commit
-          checkout/        its files at that commit (no .git)
-          override.head    os101_p1__override's commit (empty: none)
-          override.git/    a bare clone with that commit
-          config.json      the project's own entry in the course's config.json
-          test_extensions  its test_extensions, a line each
-          docker_file      the image its tests run in (empty: none)
-          cores            the threads each test is given (empty: 1)
-          aliases.json     {csid: alias}: the names students' tests run as
-          submissions/     a directory per enrolled student
-            CSID/
-              head         os101_p1_CSID's commit (empty: none)
-              git/         a bare clone with that commit
-          runs/            every run of a test, kept until removed: a directory per enrolled student
-            CSID/
-              COMMIT/      a commit of theirs (a directory made with mkdir, as below)
-                OVERRIDE/  the override's commit on top (none: no override)
-                  code/    the code, as the grader prepares it, and prepared_commit
-                  TEST/
-                    HASH/  its files' git object ids
-                      files/   the test's files, TEST.EXT
-                      0/       a run of it on that code
-                        result/    what it left: TEST.out, .err, .result, ... and outcome
-                        outcome    pass, fail, timeout or unknown, and seconds
-          milestones/      a directory per milestone
-            phase1/
-              milestone.json  its settings
-              deadline     when it's due
-              weight       what its tests count for
-              test_names   its tests, one per line
-              tests/       their files, TEST.EXT: the override's, and students' (by alias)
-              extensions   a line per student with one: CSID, days
-              deadlines/   a file per enrolled student: their deadline, extension added, as a time
-              test_ids     a line per test: its name, and its files' ids (HASH above)
-              prepared/    a directory per student with something to grade
-                CSID/      their code, the overrides and the tests, and prepared_commit
-                commits    a line per student: CSID, and the commit graded
-              runs/        a directory per student in prepared/
-                CSID/
-                  latest/  what it grades now, a link per test:
-                    TEST   -> ../../../../../runs/CSID/COMMIT/OVERRIDE/TEST/HASH
-                      0/   (through the link) run 0: outcome, result/
-                  runner   runs the tests, and reports
-              runner       runs each student's
-            live/
-              milestone.json  just its name
-              test_names   every milestone's tests
-              tests/       their files
-              prepared/
-```
-
-Each template directory also shows in the mount, as itself
-(`courses/<course>/`): that's where to edit it.
-
-The server is asked only in `server/`, and as little as it can be:
-
-- **A refresh is two ssh calls**, `info` (gitolite's) and `history` (a
-  command the server adds: each repository's head as of its last push),
-  whatever is read below. Each repository's `head` is its commit in `history`, with no call
-  of its own.
+- **A look is two ssh calls**, `info` (gitolite's) and `history` (a
+  command the server adds: each repository's head as of its last push).
 - **A repository `history` doesn't list** (not pushed to since the server
   started keeping it, so unchanged) is asked with `git ls-remote` once.
-  If `history` fails or lists nothing, every repository is asked on every
-  refresh.
+  If `history` fails or lists nothing, every repository is asked at every look.
 - **A repository `info` doesn't list is never read.** gitolite makes a
   missing repository when someone who may create it reads it, and the
-  grader's user may create every course's. So a student with no
-  repository has no `server/repos/` directory, an empty `head`, and no
-  submission.
+  grader's user may create every course's.
 
-What a refresh of `.clock/git` does:
+**A push makes again only what it reaches.** Every repository's `state` is
+extracted again, but only the ones pushed to come out different, and only what read
+those is made again. A repository is cloned again only if it moved. For the
+same reason a setting is read through a unit as narrow as what reads it: `cores`
+is a product of its own, so what reads it isn't made again when a deadline
+moves; a student's `prepared/` reads their own deadline, so an extension makes
+only that student's again.
 
-- **`info` and `history` are asked again.** Every repository's `state` is
-  extracted again, but only the ones pushed to come out different. A
-  project with no push keeps its head and its checkout, across runs too.
-- **A push to one project's repository** makes only that project's
-  checkout again. Anything hung below the other projects (their
-  submissions, their grades) stays fresh.
-- **A change to `courses.json`** makes `courses.json` again. Every
-  course's `config.json` is extracted again, but only the changed
-  course's comes out different. So adding a project, or making one
-  active, reaches only that course's `projects/` listing. Likewise each
-  project's `config.json` is extracted from its course's, and each
-  milestone's settings from that, so changing one milestone makes only
-  that milestone's files again.
+**Enrollment has a clock of its own.** Only regular `.pub` files count. Each
+must be owned by its student, or by the user running the scheduler (who can drop
+a key for a student), or the course fails. A course with no dropbox directory
+fails too, rather than having no students.
+
+### Milestones
 
 Milestones are a project's `milestones`, or, in the older format, its
 two phases as two milestones: `phase1` due at `test_cutoff` and `phase2`
-at `code_cutoff`. The `live` milestone (work
-pushed after the final deadline) is listed last, with only `prepared/`
-and a `milestone.json` holding its name: it has no settings of its own (its tests and weight are every milestone's,
-its deadline the final one's). A milestone in `courses.json` called `live`
-fails. Deadlines are written `yyyy:MM:dd:HH:mm:ss`, in this machine's
-time zone.
+at `code_cutoff`. There's one more, `live`: the work as it is now, with every
+milestone's tests. Deadlines are written `yyyy:MM:dd:HH:mm:ss`, in the
+scheduler's time zone.
 
-A milestone's `prepared/` has a directory for each enrolled student with
-a submission (their master's files differ from the project's). It's
-self-contained: their code without its tests, the project's overrides and
-the milestone's tests. So the staff can copy it anywhere and run the code
-that gave the student's results:
+**The commit graded** is the one the first line of `commit_id_MILESTONE`, at
+the head of the student's master, names, if it names one. Otherwise it's the last
+commit along first parents committed by their deadline (the milestone's plus
+their extension, in whole days). For `live` it's their master. Push times
+aren't consulted: a commit's own date decides. Someone whose master's files
+are the project's has no submission.
 
-```
-cp -a MILESTONE/prepared/CSID work     # (-a: make goes by files' times)
-chmod -R u+w work                      # products are read-only
-make -C work -k TEST.test              # as a run does
-```
+**A milestone's tests** are those `test_names` names, by either of their names:
 
-That's on the files TEST's run was on, but for the other tests' files,
-which are there too. What it doesn't have is the machine: the programs
-the Makefile runs, the project's docker image if it names a `docker_file`,
-and the hardware threads a run is pinned to. How it's made:
-
-- **The commit graded** is the one the first line of
-  `commit_id_MILESTONE`, at the head of their master, names, if it names
-  one. Otherwise it's the last commit along first parents committed by
-  their deadline (the milestone's plus their extension, in whole days).
-  For `live` it's their master.
-- **The override repository's files go on top**, then the files at the
-  top whose extension is one of the project's `test_extensions` are
-  removed: the student's tests, and the override's, which are every
-  milestone's.
-- **What's at the top named like one of the milestone's tests**, whatever
-  its extension (a student's own `TEST.result`, say), is removed, as the
-  test's run does.
-- **The milestone's tests**, its `tests/` (below), are copied in.
-- **`prepared_commit`** holds the commit's id and when it was committed.
-
-A milestone's `tests/` holds the files of the tests it runs, named as
-the Makefile runs them (`TEST.EXT`, one for each `test_extensions`,
-links followed), the ones `test_names` names by either of their names:
-
-- **The override repository's tests**, the names it has a file of for
-  every extension.
+- **The override repository's**, the names it has a file of for every
+  extension in `test_extensions`.
 - **Each student's own**, if they have a submission: their `CSID.EXT`
   files at the last commit on their master, along first parents, made by
   the milestone's deadline (live's: the final one's; extensions are for
   code, not tests), if they're all there. It runs as their alias, three
   digits (`007.EXT`), from the project's `aliases.json`: the one the old
   grader gave them, if its aliases repository
-  (`<course>_<project>__aliases`) is there and has them, and otherwise a
-  new one, numbered on from the highest (nothing's written back there).
-  The chosen tests in `config.json` are given by the old grader's aliases,
-  so one read wrongly is another student's test: a file that isn't as the
-  old grader writes it (a list of `[csid, alias]` pairs) is a failure.
+  (`<course>_<project>__aliases`) has them, and otherwise a new one, numbered
+  on from the highest. An aliases file that isn't as the old grader writes it is
+  a failure: read wrongly, a chosen test would be another student's.
 
 An override test wins over a student's of the same name.
 
-Runs are kept by what they ran on, so a run, once made, is never out
-of date: `projects/P/runs/CSID/COMMIT/OVERRIDE/TEST/HASH/N/` is run N of
-test TEST, with its files at HASH (their git object ids, as the
-milestone's `test_ids` gives them), on the student's COMMIT with the
-override repository's OVERRIDE on top. Every level is a directory made
-with `mkdir`, and stays until someone removes it (`rmdir`, `rm -r`).
-Milestones that grade the same code share its runs, test by test:
-phase2 and live usually grade the same commit, and then the tests they
-have in common run once. What moves is a milestone's
-`runs/CSID/latest/`, a link per test to its runs on the code the
-milestone grades, at the test's version: so `latest/t0/0/outcome` is
-the latest result of t0's run 0. When the student pushes, every link
-points at other code; when a test's files change, its link points at
-their new version; and the runs of what they pointed at stay where they
-are: `latest` is a `let`, the runs are values.
+**`prepared/CSID/`** is all it takes to build and test their work, so a copy can be
+taken anywhere (`grader tree cp -a …`). It's their commit; the override's files on top; less what's
+a test's, the student's or the override's; and the milestone's tests.
+`prepared_commit` says which commit it is, and when it was committed. Runners don't
+use it: they make the same from git, as the tests check.
 
-The code and test files are read from git through the mount from
-outside, so the read isn't recorded. A commit id, or an object id, fixes
-the files, whatever else the repository gets later, so code once
-prepared stays, even if its commit is pushed away.
+### The order
 
-A `runner` runs the tests, at every level from `grader/` down, and
-reports: `grader/runner` each course's, a course's one milestone, a
-project's every milestone's, and a milestone's every student's, several
-at once, in one table. A course's is its first milestone with a run to
-make: live projects first (their final deadline, their last
-milestone's, is ahead), then the others, each the oldest first by final
-deadline; in a live project, `live` (what's pushed now) first, then the
-other milestones, the oldest first by deadline; in a past one, `live`
-last. A project's `"iterations": {"min": 10, "max": 100}` in
-courses.json say how many runs of each test it has: up to max (1
-without a max), and a `live` whose
-every student has min runs of every test is last of all, below every
-other milestone of the course. The grader's runner takes CONFIG first
-(above). A course's runner, and the grader's, take `-min M` and `-max N` for every project's instead, and `-time
-SECS`: rounds, one after another, till SECS are up (a round begun is
-finished) or there's nothing to run, a course's milestones found with
-nothing to run not looked at again (what's pushed meanwhile, the next
-call's). At the grader's, a round is a step of each course's. A call's
-start costs what a round doesn't (the container, the mount, the look at
-every milestone: a grader's, 35s to advance one assignment a run, 22s of
-it the runner's look): rounds share it. A round makes a milestone's next runs, so what's due now goes
-first, and when nothing is, past projects are caught up on, a milestone
-a round. With nothing to make, it says `nothing to run`. Each is two files: `runner.py`, a module that does
-the level's work (`run(here, n)`, its directory and how many runs: it
-gives the results, and prints nothing), and `runner`, a program that takes
-the arguments, prints and exits. A level's module loads the one below it,
-from its template, so a round is one process, whichever level it's started
-at (a process per student, most of them with nothing to run, was most of
-what a round with nothing to run cost). The work is the student's: `milestones/M/runs/CSID/runner
-[-n N]` advances each test by at most a run: of its runs 0 to N-1, it
-makes the first that isn't there (so `-n 3` makes run 0, then run 1 when
-run again, then run 2), and reads those that are. A run is made by
-making its directory below where the test's link points (`mkdir -p "$(realpath -m latest/TEST)/N"`: by its
-real path, as the link may point at directories not made yet), reads
-`latest/TEST/N/outcome`, and prints how many passed. For one student, or one
-milestone, run the runner there. A run already made isn't run again, so
-running everything again runs only what's new. Each test runs as the
-grader runs it: in a scratch copy of the code, less whatever is
-named like the test, with the test's files,
-`make -k TEST.test`. That runs in the project's docker image if its
-`docker_file` is set: the file is looked for in `grader/docker/` (copy
-the grader's in; git ignores it), and the image is named
-`grader:<md5 of the file>`, like the grader's, so they share images.
-The outcome is `TEST.result`'s first line, or `timeout` if `TEST.time`
-says so. A run keeps what the test left (`.ok`, `.out`, `.err`,
-`.result`, `.time`) and the first 10K of make's own output. What a run
-depends on beyond its directory's names, the project's config.json and
-the run maker itself, makes it run again when it changes.
+Each course's first milestone with a run to make gets a run more of each of
+its tests; then the next course's does; and so on, round after round.
 
-The runner runs several tests at once, on hardware threads held for
-them (`runs/…/<n>/(maker)/cpus.py`, which also shows the layout when run by
-hand; see Reserving the grader's threads, below). A test needs the project's `cores` threads (default 1; more than
-there are is an error, as in the grader). It takes a lock on each, in a
-directory that every run on the machine shares
-(`$XDG_RUNTIME_DIR/grader-cpus-UID`), so the limit holds across all runs
-the way the grader's single semaphore does. The locks are flocks, so a
-test that dies lets go. The test is pinned to its threads:
-`sched_setaffinity`, or `docker run --cpuset-cpus`. That makes `cores` a
-cap, not a promise. The runner reads every outcome at once, each read a
-production of its own; a test waits for its threads.
+- **Live projects are first** (their last deadline is ahead), then the rest,
+  each the oldest first by final deadline.
+- **In a live project, `live` is first,** then its other milestones, the oldest first.
+  In a past one, `live` is last.
+- **A project's `"iterations": {"min": 10, "max": 100}`** say how many runs of
+  each test there are to be: up to max (1 without one). A `live` whose every
+  student has min runs of every test is last of all.
 
-Which threads a test gets follows the hardware, read from `/sys`:
+So what's due now is run first, and when nothing is, past projects are
+caught up on. A round is a *batch*: within one, the order is the runners' to choose.
+
+### The hub
+
+Runners get code from git, not from the tree. `work/hub` has a repository per project,
+with each commit the list needs as a ref, `refs/pin/COMMIT`. Each job says
+where to fetch it from. A pin goes once neither this list nor the one before
+needs it. A scheduler on another machine has a hub of its own, and its list says so.
+
+## A run
+
+A run's name is all that decides what comes of it:
+
+```
+os101_p1/alice/COMMIT-OVERRIDE/TEST-IDS-IMAGEVERSION-N
+```
+
+COMMIT is the student's, OVERRIDE the override repository's (`none`), IDS the object ids of the test's
+files, N which of its runs it is. So a result is never out of date. What moves is which names a
+milestone wants: a push, a changed test, or an extension makes it want others,
+and those it already has are used. Milestones that grade the same code share
+its runs, as do the same commit before and after a change that's undone.
+
+The image itself isn't in the name, only `image_version`: an image built again, with a tool
+fixed, doesn't by itself have a semester's tests run again.
+
+## The database
+
+[schema.sql](src/schema.sql) has the tables, and [db.py](src/db.py) nearly all the SQL.
+
+| Table | A row is |
+|---|---|
+| `list` | (one row) when the world was looked at for the list there is, and the next deadline |
+| `todo` | a run that's wanted: what it needs, where it's in line, and who's on it |
+| `milestones` | a milestone, and what's wanted of it: so results can be shown without a tree |
+| `results` | a run that was made: how it went, where, and how long it took |
+| `files` | a file a run left |
+
+- **The list is replaced, not added to,** in one transaction: rows are added, reordered and removed, and
+  who's on what isn't touched. An older look at the world doesn't replace a
+  newer one's. A place that couldn't be read keeps its rows.
+- **`available_at` is all there is to a claim.** A runner takes the first row
+  whose time has passed (`for update skip locked`, so no two get the same), sets it a
+  minute ahead, and renews it during the run. If the runner dies, the time
+  passes, and the row is anyone's.
+- **A run that couldn't be made** (not one that failed its test: that's a
+  result) has it set further ahead each time, up to 10 minutes, with why. It's
+  never given up on, as what's wrong may be a machine.
+- **A result and its row's removal are one transaction.** A slow runner can have its run made
+  twice: the first result is kept.
+- **Only the database's clock counts** for all of this.
+
+## A runner
+
+[runner.py](src/runner.py) makes a run at a time:
+
+1. It finds the first run that it has the image and the threads for; of a batch, one of the code it
+   has just prepared, if there's one.
+2. It waits for that many threads, then takes the first such run.
+3. It fetches the commits it doesn't have into this machine's mirror, prepares
+   the code (once per machine), and fills a directory: the code, less what's
+   named like the test, and the test's files.
+4. It runs `make -k TEST.test` there, in a container of the class's image.
+5. It puts in the database the outcome (`TEST.result`'s first line, or `timeout` if
+   `TEST.time` says so), what the test left (`.ok`, `.out`, `.err`, `.result`,
+   `.time`), and the first 10K of what make said.
+
+**The container** has no network and no capabilities, and sees its own directory. The
+git work and the database are outside it. A container outlives a runner that's killed,
+so each runner removes those of this machine's runners that are gone.
+
+**A commit is compiled about once on each machine,** if the image has `ccache`: it's
+put in front of `gcc` and `g++`. Only runs of the same code in the same image share a
+cache, as a test can write what it likes in it. One that hasn't been used for a day is removed.
+
+**A runner that finds its row gone, or another's, stops.** TERM has it give its
+run back at once.
+
+### Threads
+
+Runs go at once on hardware threads held for them ([cpus.py](src/cpus.py); run
+by hand, it shows the layout). A test needs its project's `cores` threads, and is pinned to
+them. Each has a lock, in a directory every runner of the user's on the machine shares
+(`$XDG_RUNTIME_DIR/grader-cpus-UID`), so the limit holds however many runners
+there are. They're flocks, so a runner that dies lets go. Which threads a test gets
+follows the hardware:
 
 - whole cores (sibling threads) first;
 - a lone thread gets a core to itself while one is free;
 - all in one L3 group if they fit, the group where they share cores with
   other tests least.
 
-How many threads there are for tests is the grader's formula,
-(threads − 1) / `cores`, with the 1 depending on what makerfs was given.
-The threads are its affinity:
+How many there are for tests depends on what the runner was given:
 
-- **Some of the machine's threads (a partition):** it keeps one core of
-  them for itself (makerfs, git, preparing code), and tests share the
-  rest.
-- **All of them:** it shares them with whatever else runs, so tests leave
-  as many threads as are busy (measured from `/proc/stat` between a
-  waiting test's looks, a quarter second at least; rounded up, at least
-  1, not counting the tests already running). Not the load average: it
-  counts processes waiting on a file system as running, and a run's
-  hundreds of tests waiting on makerfs (for their code, say) made an idle
-  machine look full, so tests went one at a time.
+- **Some of the machine's threads (a partition):** one core of them is kept
+  for the runners' own work (git, preparing code), and tests share the rest.
+- **All of them:** tests leave as many as are busy with something else, at least one.
+  Busy is measured, from `/proc/stat`: the load average counts processes
+  waiting on a file system as running.
 
-Every student's repository is probed on a refresh, but cloned again only
-if it moved. Then every milestone's `prepared/` for that student is made
-again, and only those whose commit changed come out different: a push
-after a deadline changes `live`, not the milestones already past. Push
-times aren't consulted: a commit's own date decides.
-
-Enrollment has a clock of its own, `.clock/dropbox`, since the dropbox is
-outside the tree too. Its reader is cheap (a directory of small files),
-so `enrollment.json` is its own probe. Its rules:
-
-- only regular `.pub` files count;
-- each must be owned by its student, or by the user running makerfs (who
-  can drop a key for a student), or the course fails;
-- a course with no dropbox directory fails, rather than having no
-  students. An empty enrollment would unenroll everyone.
-
-It's looked at when `.clock/dropbox` is refreshed (`touch MOUNT/.clock/dropbox`, or
-`--refresh dropbox`).
-
-What a refresh of `.clock/dropbox` does:
-
-- **A dropped, removed or replaced key** makes the course's
-  `enrollment.json` again, and lists `students/` again. Every student's
-  file is made again, but only the students who were added, dropped, or
-  given a new key come out different. No git probe runs.
-
-A setting is read through a unit as narrow as what reads it. A project's
-`config.json` holds all its settings, every milestone's and every
-extension too, so what reads it is made again when any of them changes.
-So its slices are units of their own:
-
-- **A test's run** reads `docker_file` and `cores`, not `config.json`.
-  An extension, a new deadline or a reweighted milestone runs no test
-  again.
-- **What checks code out** (a milestone's `tests/`, `test_ids`, a
-  `prepared/CSID/`, a run's `code/` and `files/`) reads
-  `test_extensions`.
-- **A student's `prepared/CSID/`** reads their own deadline,
-  `deadlines/CSID`, not `milestone.json` or `enrollment.json`. An
-  extension for one student, or one more enrolled, makes again only
-  theirs.
-
-Each slice is cheap to make again, and comes out the same unless what it
-holds changed, so early cutoff stops there. What lists every student
-(`prepared/`'s list, `commits`) still reads them all, as it must.
-
-## Reserving the grader's threads
-
-On a machine of its own, the grader can have its threads to itself
-without running as root: root divides the machine once (systemd, cgroups
-v2), and the grader runs as an ordinary user in its part. On a
-12-core, 24-thread machine whose sibling threads are N and N+12
-(`lscpu -e`), keeping two cores, 4 threads, for everyone else:
+To give runners a partition without running them as root, root divides the machine once. On a
+12-core, 24-thread machine whose sibling threads are N and N+12 (`lscpu -e`),
+keeping two cores for everyone else:
 
 ```
-# everyone else: cores 0-1
 systemctl set-property system.slice AllowedCPUs=0-1,12-13
 systemctl set-property user.slice   AllowedCPUs=0-1,12-13
 systemctl set-property init.scope   AllowedCPUs=0-1,12-13
 
-# /etc/systemd/system/grader.slice: the grader, cores 2-11
+# /etc/systemd/system/grader.slice, the runners' services' Slice=
 [Slice]
 AllowedCPUs=2-11,14-23
-
-# /etc/systemd/system/grader.service: makerfs, as its user
-[Service]
-User=...
-Slice=grader.slice
-ExecStart=.../makerfs ... WORKSPACE
 ```
 
-Divide on whole cores, or the two parts share some. makerfs then keeps
-core 2 (threads 2 and 14: the first core of the smallest L3 group) for itself, and runs tests on
-the other 18 threads. Starting and stopping the service without root
-takes a sudoers line or a polkit rule.
+Divide on whole cores, or the two parts share some.
 
-Docker's containers are started by its daemon, in its cgroup (in
-`system.slice`, cores 0-1 above), not the grader's. Write `grader.slice`
-into `grader/cgroup_parent` (git ignores it) and they're started in the
-grader's part (`docker run --cgroup-parent`), or set `cgroup-parent` in
-`/etc/docker/daemon.json`. Note that being in the `docker` group is as
-good as root.
+## The tests
 
-## The stand-in server
+There's no real server in them. [test/server/data](test/server/data) has a directory per
+repository, and [push.py](test/push.py) makes each a bare one, with one commit of its files; or, if it has
+`@<date>/` directories, a commit for each, made at its date. It writes the `info` and `history` the
+grader asks for too. The same files make the same commits, so pushing again
+moves only what was changed.
 
-The tests don't use a real server. `test/remotes`, mounted as
-`remotes/` beside the template, stands in for one: its maker makes a bare git repository per directory
-in `remotes/(maker)/data`, laid out like a real one (`courses_config`,
-`os101_p1`, `os101_p1_alice`, `os101_p1__override`, …), with one commit
-on master holding that directory's files, and the `info` and `history`
-the grader asks for (leaving out the repositories named in
-`remotes/(maker)/unlisted`). A directory holding `@<date>/`
-directories gets a history instead: one commit per snapshot, in order,
-made at its date, for what reads commit dates (`prepared/`).
-`grader/registry` points at it, as `remotes/courses_config`. Some
-details:
+- **[makers.py](test/makers.py)** checks what the tree has, and what's made again after a change.
+- **[grading.py](test/grading.py)** checks the commands, `./run` first.
+- **[cluster.py](test/cluster.py)** kills, stops and pauses two schedulers, six runners and the
+  database at random, while there are pushes, deadlines and changes.
 
-- **Pushing** is editing `remotes/(maker)/data` through the mount. Edit
-  files that are already there: a new directory isn't seen, since
-  listings of source directories aren't tracked (see makerfs's
-  [limits](makerfs/DESIGN.md#prototype-limits-v0)).
-- **The URLs go through the mount** (`file://$MAKERFS_MOUNT/remotes/…`).
-  A product's directory in the store is renamed whenever the product
-  changes, so a URL into the store would break.
-- **Git's reads aren't recorded.** Git reads the stand-in from outside any
-  view, so the grader isn't stale when it changes. As with the real
-  server, only a refresh of `.clock/git` makes it look.
-- **The commits are reproducible**, with a fixed author and dates. The
-  same files always make the same commit, so rebuilding an unchanged
-  repository doesn't look like a push.
+The last two compare every result with [the same test run by hand](test/expected.py), on a copy of `prepared/`.
 
-## Practical points
+## Lessons
 
-The template's makers show two:
+- **makerfs can't run rootless podman,** as its filter needs `no_new_privs`, with
+  which `newuidmap` fails. So tests run in runners, not in makers.
+- **Git run where there's no repository looks in every directory above,** and
+  asks each maker for a `.git`. So every git here is given its `--git-dir`.
+- **A product should be the same bytes when nothing changed,** or what
+  reads it is made again for nothing. So checkouts have no `.git`, and JSON is
+  written with its keys sorted.
+- **What makers import is theirs.** A `PYTHONPATH` of the caller's, if it's
+  relative, is looked up in the tree, and asks for a product. The scheduler
+  drops it.
 
-- **They run git in a repository (`--git-dir=.`, in a clone, which is a
-  product: the store's copy) or in their scratch space in the store,**
-  never elsewhere in the mount. Otherwise git would look for a
-  repository in every directory above, asking each maker for a `.git`.
-- **A product should be the same bytes when nothing changed,** or early
-  cutoff can't work. A clone's `.git` differs every time, so checkouts
-  have none: `checkout-index` from a scratch index
-  (which, laying an override on a student's code, replaces their link
-  with its file, and writes nothing through a link). JSON is written with its keys sorted
-  (`json.dumps(…, sort_keys=True)`), so they come out in a stable order.
+## Not done
 
-A first `ls` is quick wherever a directory's names are cheap to find
-(a stat makes nothing: see [Reading](makerfs/DESIGN.md#reading)). In three it can't be:
-a milestone's `tests/` (students' tests are named by alias, and the
-aliases depend on who submitted), its `prepared/` (each student's commit
-to grade), and a run, whose list reads `tests/`. Their names come from
-the students' repositories, so listing them fetches. `grader/warm`, run
-in the mount (by cron, say), makes them ahead of time: it refreshes the
-clocks and lists every milestone's `tests/`, `prepared/` and `runs/`,
-which prepares nothing and runs no test, and makes again only what
-changed.
+- **More than one machine** hasn't been tried: the database has been reached over TCP, the hubs by
+  their paths.
+- **Rights.** Schedulers and runners are the same database user, who can do anything.
+- **Starting and stopping runners with the load.** `grader status` says how many
+  threads the free work needs, by image; nothing acts on it.
+- **Removing what's old.** A runner's mirrors and prepared code, and results no milestone
+  wants, stay. The first two can be removed when no runner's there.
