@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# ./setup-db-client [--force] [--no-tunnel] [--socket PATH] [--database NAME] USER@HOST:
+# has this checkout use the database on HOST (setup-db-server's), over ssh:
+# its socket is forwarded to one here, that only this Unix user can reach,
+# and USER's ssh login is the database's (peer). It can be run again.
+#
+#   1. ssh USER@HOST answers, without a prompt, and the socket's there
+#   2. the tunnel: a systemd user service, grader-db.service, that keeps
+#      ssh -L going (--no-tunnel: only the command for it, to run some
+#      other way)
+#   3. local.env: PGHOST, PGPORT, PGUSER, PGDATABASE. No password: there's
+#      none to keep. If there's one already, --force (it's kept as
+#      local.env.old)
+#   4. the tables, made if they aren't there (grader database), if .venv/ is
+#      (./setup --runner makes it)
+#
+# --socket      the socket on HOST (/var/run/postgresql/.s.PGSQL.5432)
+# --database    the database's name (grader)
+#
+# The ssh key has to work with no one there: without a passphrase, or in an
+# agent the service can reach. Anyone who has it can read and change every
+# result: one key per machine, so a machine can be shut out (HOST's
+# ~USER/.ssh/authorized_keys).
+set -euo pipefail
+cd "$(dirname "$0")"
+
+usage() {
+  sed -n '2,3p' "$0" | sed 's/^# //' >&2
+  exit 2
+}
+stop() {
+  echo "setup-db-client: $*" >&2
+  exit 1
+}
+
+force= tunnel=1 socket=/var/run/postgresql/.s.PGSQL.5432 database=grader
+while [ $# -gt 0 ]; do
+  case $1 in
+    --force) force=1; shift ;;
+    --no-tunnel) tunnel=; shift ;;
+    --socket) [ $# -ge 2 ] || usage; socket=$2; shift 2 ;;
+    --database) [ $# -ge 2 ] || usage; database=$2; shift 2 ;;
+    -h | --help) usage ;;
+    -*) usage ;;
+    *) break ;;
+  esac
+done
+[ $# -eq 1 ] || usage
+login=$1
+case $login in
+  ?*@?*) user=${login%@*} ;;
+  *) usage ;;
+esac
+if [ -e local.env ]; then
+  [ -n "$force" ] || stop "there's a local.env already: --force to replace it (it's kept as local.env.old)"
+  [ ! -e local.env.old ] || stop "there's a local.env.old already: move it away first"
+fi
+
+# ---- 1. ssh
+ssh=(ssh -o BatchMode=yes -o ConnectTimeout=20)
+if ! err=$("${ssh[@]}" "$login" test -S "$socket" 2>&1); then
+  [ -n "$err" ] && stop "ssh $login: $err
+  (an unknown host key: ssh $login, once, to check and accept it;
+   a key it won't take: add $(ls "$HOME"/.ssh/id_*.pub 2> /dev/null | head -1) to $user's authorized_keys there)"
+  stop "no socket $socket on ${login#*@} (setup-db-server says where it is)"
+fi
+echo "setup-db-client: ✓ ssh $login: answers, and $socket is there"
+
+# ---- 2. the tunnel
+[ -n "${XDG_RUNTIME_DIR:-}" ] || stop "no XDG_RUNTIME_DIR: where the socket here would go"
+here=$XDG_RUNTIME_DIR/grader-db
+local=$here/.s.PGSQL.5432
+forward=(-N -o BatchMode=yes -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes
+  -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L "$local:$socket" "$login")
+if [ -n "$tunnel" ] && systemctl --user show-environment > /dev/null 2>&1; then
+  unit=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/grader-db.service
+  mkdir -p "$(dirname "$unit")"
+  cat > "$unit.new" << EOF
+# the grader's database, over ssh (setup-db-client)
+[Unit]
+Description=grader: the database on ${login#*@}, at $local
+
+[Service]
+ExecStartPre=$(command -v mkdir) -m 700 -p %t/grader-db
+ExecStart=$(command -v ssh) ${forward[*]}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+  if cmp -s "$unit.new" "$unit"; then
+    rm "$unit.new"
+  else
+    mv "$unit.new" "$unit"
+    systemctl --user daemon-reload
+  fi
+  systemctl --user enable grader-db.service > /dev/null 2>&1
+  systemctl --user restart grader-db.service
+  echo "setup-db-client: ✓ the tunnel: grader-db.service (systemctl --user status grader-db)"
+  if [ "$(loginctl show-user "$USER" -p Linger --value 2> /dev/null)" != yes ]; then
+    echo "setup-db-client: it stops when you log out, unless: sudo loginctl enable-linger $USER"
+  fi
+else
+  mkdir -m 700 -p "$here"
+  echo "setup-db-client: the tunnel, which it's for you to keep going:"
+  echo "  mkdir -m 700 -p $here && ssh ${forward[*]}"
+fi
+
+# ---- 3. local.env
+[ ! -e local.env ] || mv local.env local.env.old
+(
+  umask 077
+  cat > local.env << EOF
+# the database: libpq's settings (made by setup-db-client). On ${login#*@},
+# through the tunnel to its socket: as $user, its ssh login, so no password
+PGHOST=$here
+PGPORT=5432
+PGUSER=$user
+PGDATABASE=$database
+EOF
+)
+echo "setup-db-client: ✓ local.env${force:+ (the one there was: local.env.old)}"
+
+# ---- 4. the tables
+if [ ! -x .venv/bin/python ]; then
+  echo "setup-db-client: no .venv/ yet: ./setup --runner, then ./grader database to check it"
+  exit 0
+fi
+for _ in $(seq 20); do
+  [ -S "$local" ] && break
+  sleep 0.5
+done
+[ -S "$local" ] || stop "no tunnel yet ($local): is it running?"
+./grader database

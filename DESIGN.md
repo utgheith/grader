@@ -52,6 +52,8 @@ is read or kept, since the file holds secrets.
 4. **The commits it needs are pinned** in `work/hub`.
 5. **The list replaces the one in the database.**
 
+With `--dry-run` it stops after the third, and says how many runs of each milestone there are.
+
 It keeps nothing it can't make again. So it can be killed at any point, or run twice at
 once in two places. In one place, the second waits for the first (`work/lock`).
 
@@ -247,6 +249,12 @@ so each runner removes those of this machine's runners that are gone.
 **A commit is compiled about once on each machine,** if the image has `ccache`: it's
 put in front of `gcc` and `g++`. Only runs of the same code in the same image share a
 cache, as a test can write what it likes in it. One that hasn't been used for a day is removed.
+
+**A runner can want fewer runs than the list does.** The scheduler wants up to
+`iterations.max` of each test on a student's code; `--runs N` has a runner take only
+runs 0 to N-1 (a run's number ends its name), and leave the rest to other runners.
+Nor does it end the scheduler's goal: the next list still has them. Run both
+periodically: the scheduler sets the goals from what there is, and each runner does what it can of them.
 
 **A runner that finds its row gone, or another's, stops.** TERM has it give its
 run back at once.

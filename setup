@@ -217,7 +217,7 @@ make_venv() {
 task python "the commands' and the makers' Python, .venv/ (uv)" make_venv
 
 if [ -n "$runner" ]; then
-  [ -e local.env ] || stop "no local.env here: say which database (PGHOST=..., PGUSER=..., PGPASSWORD=..., PGDATABASE=..., a line each)"
+  [ -e local.env ] || stop "no local.env here, to say which database: ./setup-db-client USER@HOST (see README.md, More machines)"
   printf '\nsetup: ready: ./grader runner\n'
   exit 0
 fi

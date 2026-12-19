@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# sudo ./setup-db-server [--cluster VERSION/NAME] [--database NAME] OWNER [USER...]:
+# makes this machine the grader's database: PostgreSQL that's reached only
+# by its socket, as the Unix user who connects (peer), with no password.
+# Machines elsewhere reach it over ssh (setup-db-client). It can be run
+# again: what's there already is kept.
+#
+#   1. listen_addresses = '' (conf.d/grader.conf): no TCP, not even 127.0.0.1
+#   2. pg_hba.conf: only "local all all peer" (the old one is kept, once, as
+#      pg_hba.conf.before-grader)
+#   3. a role for OWNER, and for each USER; the database (grader), owned by
+#      OWNER. The USERs are members of OWNER, and connected to it, act as
+#      OWNER: what one makes, the others can use. The database's logs still
+#      say who. All must be Unix users here, as peer has them be.
+#   4. the cluster restarted, if 1 or 2 changed it; then checked
+#
+# --cluster     which, of pg_lsclusters's (by default, the only one)
+# --database    the database's name (grader)
+#
+# For Debian's and Ubuntu's PostgreSQL packages (pg_lsclusters, conf.d).
+# Anyone with an account here can read and change every result: only trusted
+# people should have one.
+set -euo pipefail
+
+usage() {
+  sed -n '2,3p' "$0" | sed 's/^# //' >&2
+  exit 2
+}
+stop() {
+  echo "setup-db-server: $*" >&2
+  exit 1
+}
+
+cluster= database=grader
+while [ $# -gt 0 ]; do
+  case $1 in
+    --cluster) [ $# -ge 2 ] || usage; cluster=$2; shift 2 ;;
+    --database) [ $# -ge 2 ] || usage; database=$2; shift 2 ;;
+    -h | --help) usage ;;
+    -*) usage ;;
+    *) break ;;
+  esac
+done
+[ $# -ge 1 ] || usage
+owner=$1
+users=("$@")
+
+[ "$(id -u)" = 0 ] || stop "run it as root (sudo)"
+command -v pg_lsclusters > /dev/null || stop "no pg_lsclusters: this is for Debian's and Ubuntu's PostgreSQL packages"
+for u in "${users[@]}"; do
+  id "$u" > /dev/null 2>&1 || stop "no Unix user $u here: peer has a role be the Unix user who connects"
+done
+
+if [ -z "$cluster" ]; then
+  mapfile -t all < <(pg_lsclusters -h | awk '{print $1 "/" $2}')
+  [ ${#all[@]} -eq 1 ] || stop "${#all[@]} clusters (pg_lsclusters): say which, --cluster VERSION/NAME"
+  cluster=${all[0]}
+fi
+version=${cluster%/*} name=${cluster#*/}
+conf=/etc/postgresql/$version/$name
+[ -f "$conf/postgresql.conf" ] || stop "no cluster $cluster ($conf)"
+grep -Eq "^[[:space:]]*include_dir[[:space:]]*=[[:space:]]*'conf.d'" "$conf/postgresql.conf" ||
+  stop "$conf/postgresql.conf doesn't include conf.d/"
+
+changed=
+
+# ---- 1. no TCP
+want="# the grader's (setup-db-server): the socket only
+listen_addresses = ''
+"
+if [ "$(cat "$conf/conf.d/grader.conf" 2> /dev/null)"$'\n' != "$want" ]; then
+  printf '%s' "$want" > "$conf/conf.d/grader.conf"
+  chown postgres:postgres "$conf/conf.d/grader.conf"
+  chmod 644 "$conf/conf.d/grader.conf"
+  changed=1
+  echo "setup-db-server: $conf/conf.d/grader.conf: listen_addresses = ''"
+fi
+
+# ---- 2. peer only
+want="# the grader's (setup-db-server): the socket only, as the Unix user who
+# connects. The one there was is pg_hba.conf.before-grader
+local   all   all   peer
+"
+if [ "$(cat "$conf/pg_hba.conf")"$'\n' != "$want" ]; then
+  [ -e "$conf/pg_hba.conf.before-grader" ] || cp -p "$conf/pg_hba.conf" "$conf/pg_hba.conf.before-grader"
+  printf '%s' "$want" > "$conf/pg_hba.conf"
+  chown postgres:postgres "$conf/pg_hba.conf"
+  chmod 640 "$conf/pg_hba.conf"
+  changed=1
+  echo "setup-db-server: $conf/pg_hba.conf: peer only (the old one: pg_hba.conf.before-grader)"
+fi
+
+if [ -n "$changed" ]; then
+  pg_ctlcluster "$version" "$name" restart
+  echo "setup-db-server: $cluster restarted"
+else
+  pg_ctlcluster "$version" "$name" start > /dev/null 2>&1 || true
+fi
+
+port=$(pg_lsclusters -h | awk -v v="$version" -v n="$name" '$1 == v && $2 == n {print $3}')
+sql() {
+  runuser -u postgres -- psql -X -q -At -v ON_ERROR_STOP=1 -p "$port" "$@"
+}
+
+# ---- 3. roles and the database
+for u in "${users[@]}"; do
+  sql -v u="$u" <<'SQL'
+select format('create role %I login', :'u') where not exists (select from pg_roles where rolname = :'u') \gexec
+SQL
+done
+sql -v d="$database" -v o="$owner" <<'SQL'
+select format('create database %I owner %I', :'d', :'o')
+  where not exists (select from pg_database where datname = :'d') \gexec
+select format('revoke connect on database %I from public', :'d') \gexec
+SQL
+for u in "${users[@]:1}"; do
+  [ "$u" = "$owner" ] && continue
+  # (and connected, each is OWNER: what's made is OWNER's, so all can use it)
+  sql -v u="$u" -v o="$owner" -v d="$database" <<'SQL'
+select format('grant %I to %I', :'o', :'u')
+  where not exists (select from pg_auth_members m join pg_roles r on r.oid = m.roleid
+                    join pg_roles s on s.oid = m.member where r.rolname = :'o' and s.rolname = :'u') \gexec
+select format('alter role %I in database %I set role = %L', :'u', :'d', :'o') \gexec
+SQL
+done
+
+# ---- 4. checked
+[ "$(sql -c 'show listen_addresses')" = "" ] ||
+  stop "listen_addresses isn't '' (ALTER SYSTEM's postgresql.auto.conf?): $(sql -c "select sourcefile from pg_settings where name = 'listen_addresses'")"
+if ss -ltnpH 2> /dev/null | grep -q '"postgres"'; then
+  stop "PostgreSQL still listens on TCP: $(ss -ltnpH | grep '"postgres"' | awk '{print $4}' | tr '\n' ' ')"
+fi
+dir=$(sql -c 'show unix_socket_directories' | cut -d, -f1 | sed 's/^ *//')
+socket=$dir/.s.PGSQL.$port
+[ -S "$socket" ] || stop "no socket $socket"
+
+echo "setup-db-server: ready: $cluster, the database $database (owner $owner), only by $socket"
+echo "on each machine with a scheduler or runners, in its grader checkout:"
+for u in "${users[@]}"; do
+  echo "  ./setup-db-client --socket $socket --database $database $u@$(hostname -f 2> /dev/null || hostname)"
+done

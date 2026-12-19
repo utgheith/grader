@@ -1,7 +1,11 @@
-# todo.py TREE HUB [--url URL] [--now T]: the scheduler. Makes the list of
-# the runs wanted now, the most important first, puts it in the database in
-# place of the one there, and exits. schedule.py runs it, under makerfs, so
+# todo.py TREE HUB [--url URL] [--now T] [--dry-run]: the scheduler. Makes the
+# list of the runs wanted now, the most important first, puts it in the
+# database in place of the one there, and exits. schedule.py runs it, under makerfs, so
 # all it reads in TREE is as the world is.
+#
+# With --dry-run, it only says how many runs of each milestone there would be.
+# That works with no database too (none named, that is: one that can't be
+# reached is an error), as if there were no results.
 #
 # It keeps nothing: the list is worked out from the world, the results
 # there are, and the time. So it can be killed, or run twice at once (each
@@ -25,13 +29,14 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
 sys.path[:0] = [str(here), str(here.parent / "template/lib")]
 from common import alone  # noqa: E402
-from db import Database, Entry, Unreachable, replace  # noqa: E402
+from db import Database, Entry, Unreachable, named, replace  # noqa: E402
 from milestone import Job, Milestone  # noqa: E402
 
 # (more than the runners can do before the next list)
@@ -45,13 +50,15 @@ type Run = tuple[str, str, str]
 class Here(Milestone):
     """a milestone in the tree, and the runs there are of it"""
 
-    def __init__(self, path: Path, db: Database) -> None:
+    def __init__(self, path: Path, db: Database | None) -> None:
         place = f"{path.parts[-5]}/{path.parts[-3]}/{path.name}"
         super().__init__(place, json.loads((path / "wanted").read_text()))
         self.project = path.parents[1]
-        with db() as c:
-            c.execute("select name from results where code = any(%s)", (self.codes(),))
-            self.have = {r["name"] for r in c}
+        self.have: set[str] = set()
+        if db:
+            with db() as c:
+                c.execute("select name from results where code = any(%s)", (self.codes(),))
+                self.have = {r["name"] for r in c}
 
     def missing(self, have: set[str], n: int) -> list[Run]:
         """the first run of each test on each student's code, of 0 to `n`-1,
@@ -146,20 +153,38 @@ def needed(jobs: list[Job]) -> dict[str, set[str]]:
     return out
 
 
+def describe(entries: list[Entry], following: float | None) -> None:
+    """what would be on the list, the first first (no one's named)"""
+    places: dict[str, list[Job]] = {}
+    for e in entries:
+        places.setdefault(e["place"], []).append(e["job"])
+    width = max(map(len, places), default=0)
+    for place, jobs in places.items():
+        students, tests = len({j["student"] for j in jobs}), len({j["test"] for j in jobs})
+        print(f"{place:{width}} {len(jobs):6} runs: {students} students, {tests} tests")
+    if following:
+        print(f"the next deadline is {time.strftime('%F %T', time.localtime(following))}")
+    if len(entries) >= LIMIT:
+        print(f"a list stops at about {LIMIT}: there may be more, for the next ones")
+    print(f"todo: {len(entries)} runs wanted (a dry run: the list is as it was)")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("tree", type=Path)
     parser.add_argument("hub", type=Path)
     parser.add_argument("--url")
     parser.add_argument("--now", type=float)
+    parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     tree, hub = args.tree, args.hub.absolute()
-    hub.mkdir(parents=True, exist_ok=True)
-    db = Database("scheduler")
+    db = None if args.dry_run and not named() else Database("scheduler")
     # (before anything's looked at)
-    with db() as c:
-        [found_at] = c.execute("select extract(epoch from now())::float8 as at").fetchall()
-        at: float = found_at["at"]
+    at = time.time()
+    if db:
+        with db() as c:
+            [found_at] = c.execute("select extract(epoch from now())::float8 as at").fetchall()
+            at = found_at["at"]
     now = at if args.now is None else args.now
     wrong: list[str] = []
     courses: list[list[Here]] = []
@@ -191,14 +216,20 @@ def main() -> int:
             break
     for course_name in sorted({m.place.split("/")[0] for m in milestones if not m.wanted["image"]}):
         print(f"todo: {course_name} has no image in courses.json: none of its tests can be run", file=sys.stderr)
-    ahead = [m.deadline for m in milestones if m.deadline and m.deadline > now]
+    following = min((m.deadline for m in milestones if m.deadline and m.deadline > now), default=None)
+    if args.dry_run or not db:
+        describe(entries, following)
+        if not db:
+            print("todo: no database (grader database makes one): that's every run, whatever results there are")
+        return 1 if wrong else 0
+    hub.mkdir(parents=True, exist_ok=True)
     clones = {(m.repo, c): m.project / g for m in milestones for c, g in m.wanted["commits"].items()}
 
     wanted = needed([e["job"] for e in entries])
     with alone(hub / "lock", hub) as lock:
         for repo, commits in wanted.items():
             pin(lock, hub, repo, {c: clones[repo, c] for c in commits})
-        before = replace(db, at, min(ahead, default=None), milestones, entries, wrong)
+        before = replace(db, at, following, milestones, entries, wrong)
         if before is None:
             print("todo: there's a newer list already")
             return 0

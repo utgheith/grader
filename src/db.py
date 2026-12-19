@@ -35,7 +35,9 @@ def wait(first: float, tries: str) -> str:
 
 
 # (what a runner could take now)
-FREE = "available_at <= now() and image = any(%(images)s) and cores <= %(threads)s"
+# (a run's number, of those of a test on a student's code, ends its name)
+FREE = """available_at <= now() and image = any(%(images)s) and cores <= %(threads)s
+          and substring(name from '-([0-9]+)$')::int < %(runs)s"""
 FIRST = "order by batch, job->>'code' <> %(code)s, position limit 1"
 
 
@@ -56,6 +58,11 @@ def local() -> dict[str, str]:
         return {}
     lines = [line.strip() for line in LOCAL.read_text().splitlines()]
     return dict(line.split("=", 1) for line in lines if line and not line.startswith("#"))
+
+
+def named() -> bool:
+    """does anything say which database?"""
+    return "PGHOST" in os.environ or LOCAL.exists()
 
 
 class Database:
@@ -91,15 +98,18 @@ class Database:
 # ---- a runner's side: `me` is its name
 
 
-def look(db: Database, images: list[str], threads: int, code: str) -> Entry | None:
+def look(db: Database, images: list[str], threads: int, runs: int, code: str) -> Entry | None:
     """what there is to run first: of what matters the same, what's of
-    `code`"""
+    `code`. Of each test on a student's code, only runs 0 to `runs`-1"""
     with db() as c:
-        c.execute(f"select * from todo where {FREE} {FIRST}", {"images": images, "threads": threads, "code": code})
+        c.execute(
+            f"select * from todo where {FREE} {FIRST}",
+            {"images": images, "threads": threads, "runs": runs, "code": code},
+        )
         return cast(Entry | None, c.fetchone())
 
 
-def take(db: Database, me: str, images: list[str], cores: int, code: str) -> Entry | None:
+def take(db: Database, me: str, images: list[str], cores: int, runs: int, code: str) -> Entry | None:
     """the same, of those for `cores`, and now it's this runner's"""
     with db() as c:
         c.execute(
@@ -107,7 +117,7 @@ def take(db: Database, me: str, images: list[str], cores: int, code: str) -> Ent
                 where name = (select name from todo where {FREE} and cores = %(threads)s {FIRST}
                               for update skip locked)
                 returning *""",
-            {"me": me, "images": images, "threads": cores, "code": code},
+            {"me": me, "images": images, "threads": cores, "runs": runs, "code": code},
         )
         return cast(Entry | None, c.fetchone())
 

@@ -99,13 +99,15 @@ def lock(work: Path) -> None:
     fcntl.flock(fd, fcntl.LOCK_EX)
 
 
-def run(work: Path, command: list[str]) -> NoReturn:
-    """`command` in this process's place, with DIR's tree made as it's read"""
+def run(work: Path, command: list[str], verbose: bool = False) -> NoReturn:
+    """`command` in this process's place, with DIR's tree made as it's read
+    (`verbose`: and what's made, said)"""
     makerfs = os.environ.get("MAKERFS", str(top / "makerfs/target/release/makerfs"))
     # (the makers' Python is this one, and theirs is what they import)
     os.environ["PATH"] = f"{Path(sys.executable).parent}:{os.environ['PATH']}"
     os.environ.pop("PYTHONPATH", None)
-    os.execv(makerfs, [makerfs, str(work / "tree"), "--", *command])
+    trace = ["--trace"] if verbose else []
+    os.execv(makerfs, [makerfs, *trace, str(work / "tree"), "--", *command])
 
 
 if __name__ == "__main__":

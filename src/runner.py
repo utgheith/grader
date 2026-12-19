@@ -74,6 +74,8 @@ parser = argparse.ArgumentParser(prog="grader runner")
 parser.add_argument("--work", type=Path, default=here.parent / "work")
 parser.add_argument("--idle", type=float, default=float("inf"))
 parser.add_argument("--time", type=float, default=float("inf"))
+# (of the runs the list has of a test on a student's code, this many at most)
+parser.add_argument("--runs", type=int, default=2**31 - 1)
 args = parser.parse_args()
 cache: Path = args.work.absolute()
 me = f"{os.uname().nodename}-{os.getpid()}-{os.urandom(3).hex()}"
@@ -361,13 +363,13 @@ def main() -> None:
                 unused()
                 swept = time.monotonic()
             images = this.images()
-            if not (found := patiently(lambda: db.look(base, list(images), this.threads, last))):
+            if not (found := patiently(lambda: db.look(base, list(images), this.threads, args.runs, last))):
                 time.sleep(1)
                 continue
             # (its threads first, waited for: then what's to be done by then)
             cores = found["cores"]
             with cpus.held(cores) as threads:
-                if row := patiently(lambda: db.take(base, me, list(images), cores, last)):
+                if row := patiently(lambda: db.take(base, me, list(images), cores, args.runs, last)):
                     last = row["job"]["code"]
                     attempt(base, row, images[row["image"]], threads)
             busy = time.monotonic()

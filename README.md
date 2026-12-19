@@ -68,8 +68,8 @@ To grade:
 | Command | What it does |
 |---|---|
 | `./run` | all of it, here: the list, then as many runners as this machine has threads for, for up to 15 minutes (`--time SECS`), then the tables |
-| `./grader schedule` | just the list: asks the git server and the dropbox, and puts what's to be run now in the database |
-| `./grader runner` | runs what's on the list, for ever. Start as many as you like, on any machine; stop any at any time |
+| `./grader schedule` | just the list: asks the git server and the dropbox, and puts what's to be run now in the database. `--dry-run` only says how many runs of each milestone that would be; with `--now $(date +%s -d 'next saturday')`, how many then, as things are now. With no database yet, it counts every run. `-v` says what's being made, by path: those name students |
+| `./grader runner` | runs what's on the list, for ever. Start as many as you like, on any machine; stop any at any time. `--runs N`: of the runs the list wants of each test on a student's code, only the first N. `--idle SECS`: stop once there's been nothing to run for that long, so cron can start it again |
 | `./grader status` | how old the list is, what's on it, what's being run, and what couldn't be, and why |
 
 A student's code, as it's graded, with the tests, to take anywhere (on the
@@ -147,12 +147,23 @@ Two things it doesn't do:
 
 ## More machines
 
-- **Runners:** on each, `./setup --runner`, a `local.env` for the database, and
-  the classes' images. They fetch the code over ssh from the scheduler's
+- **The database,** on a machine of its own, that only trusted people have
+  accounts on: `sudo ./setup-db-server OWNER [USER...]` there. It has PostgreSQL
+  listen only on its socket, not even on 127.0.0.1, and take each Unix user as
+  the role of that name (`peer`), with no password. OWNER owns the database
+  (`grader`); each USER acts as OWNER. For Debian's and Ubuntu's packages.
+- **On each other machine,** `./setup-db-client OWNER@HOST` (or USER@HOST). It
+  forwards the database's socket over ssh to one only you can reach here
+  (`$XDG_RUNTIME_DIR/grader-db/`), as a systemd user service, `grader-db`,
+  and writes a `local.env` with no password in it. The ssh key is the
+  secret: whoever has it can read and change every result, so give each
+  machine its own, and take a machine's out of `authorized_keys` to shut it
+  out. It has to work without a prompt. Without `sudo loginctl enable-linger
+  $USER`, the tunnel stops when you log out.
+- **Runners:** on each, `./setup --runner`, `./setup-db-client`, and the
+  classes' images. They fetch the code over ssh from the scheduler's
   machine, so it's told its address:
   `./grader schedule --url ssh://HOST/home/me/grader/work/hub`.
-- **The database** has to accept connections from them, which the one `setup`
-  makes doesn't. Whoever has its password can read and change every result.
 - **Schedulers:** there can be more than one, each with its own `work/`. An older
   look at the world doesn't replace a newer one's list.
 
@@ -166,6 +177,13 @@ every test would have to be run. With the one `setup` makes:
 ```
 podman exec grader-db pg_dump -U postgres -Fc postgres > grader.dump
 podman exec -i grader-db pg_restore -U postgres -d postgres --clean --if-exists < grader.dump
+```
+
+With `setup-db-server`'s, on its machine, as OWNER:
+
+```
+pg_dump -Fc grader > grader.dump
+pg_restore -d grader --clean --if-exists grader.dump
 ```
 
 ## Testing
